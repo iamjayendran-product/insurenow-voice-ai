@@ -1,0 +1,284 @@
+"""Offline tests for the Arun agent: tools, state publishing, prompt rules, session factory.
+
+No network and no API keys: tools are invoked directly on the bound FunctionTool
+(livekit-agents 1.8.11 binds @function_tool methods to the instance, and calling
+the bound tool runs the coroutine), and plugin construction uses dummy keys.
+"""
+
+import asyncio
+import json
+from datetime import date
+
+import pytest
+
+from insurenow.agent import GREETING, SYSTEM_PROMPT, ArunAgent, build_session, state_snapshot
+from insurenow.config import Settings
+from insurenow.flow import ClaimFlow, Step
+from insurenow.store import SqliteClaimStore, seed_policies
+from insurenow.validators import validate_registration
+
+TODAY = date(2026, 11, 5)
+
+VALID = {
+    "injuries": "no",
+    "policy_number": "IN-AUTO-1001",
+    "vehicle_registration": "MH12AB1234",
+    "caller_name": "Rajesh Kumar",
+    "caller_phone": "9876543210",
+    "loss_type": "own damage",
+    "loss_date": "2026-10-31",
+    "loss_time": "around 6 pm",
+    "loss_place": "FC Road, Pune",
+    "narrative": "A bike hit my rear bumper at a signal.",
+    "driver_name": "Rajesh Kumar",
+    "driver_licence": "MH1220110012345",
+    "driver_is_insured": "yes",
+    "police_informed": "no",
+    "drivable": "yes",
+    "vehicle_location": "At home in Kothrud",
+}
+
+SNAPSHOT_KEYS = {"type", "step", "draft", "escalation_reason", "claim_reference", "last_result"}
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+@pytest.fixture
+def flow():
+    store = SqliteClaimStore(":memory:", today=lambda: TODAY)
+    seed_policies(store)
+    f = ClaimFlow(store, TODAY)
+    f.mark_consent_given()
+    return f
+
+
+@pytest.fixture
+def published():
+    return []
+
+
+@pytest.fixture
+def agent(flow, published):
+    return ArunAgent(flow, publish_state=published.append)
+
+
+def fill_via_tools(agent):
+    for name, value in VALID.items():
+        out = run(agent.record_field(name, value))
+        assert isinstance(out, str)
+
+
+# --- tools mutate the flow and return the hint -----------------------------
+
+
+def test_record_field_ok_returns_hint_and_mutates(agent, flow):
+    out = run(agent.record_field("injuries", "no"))
+    assert flow.draft.injuries is False
+    assert flow.current_step() is Step.POLICY
+    assert flow.next_prompt_hint() in out
+
+
+def test_record_field_failure_returns_reason_and_does_not_raise(agent, flow):
+    run(agent.record_field("injuries", "no"))
+    reason = validate_registration("not a plate").reason
+    assert reason
+    out = run(agent.record_field("vehicle_registration", "not a plate"))
+    assert flow.draft.vehicle_registration is None
+    assert reason in out
+    assert "not recorded" in out.lower()
+
+
+def test_record_unknown_field_is_an_instruction(agent):
+    out = run(agent.record_field("favourite_colour", "blue"))
+    assert "unknown field" in out
+
+
+def test_correct_field_changes_value(agent, flow):
+    run(agent.record_field("caller_name", "Rajesh Kumar"))
+    out = run(agent.correct_field("caller_name", "Rajesh K Kumar"))
+    assert flow.draft.caller_name == "Rajesh K Kumar"
+    assert isinstance(out, str) and out
+
+
+def test_confirm_before_read_back_is_returned_as_instruction(agent, flow):
+    fill_via_tools(agent)
+    assert flow.current_step() is Step.CONFIRM
+    out = run(agent.confirm_and_submit())
+    assert "read_back" in out
+    assert flow.claim_reference is None
+
+
+def test_confirm_too_early_is_returned_as_instruction(agent, flow):
+    out = run(agent.confirm_and_submit())
+    assert "Cannot submit" in out
+    assert flow.claim_reference is None
+
+
+def test_read_back_too_early_is_returned_as_instruction(agent):
+    out = run(agent.read_back_details())
+    assert "CONFIRM" in out
+
+
+def test_full_happy_path_submits(agent, flow):
+    fill_via_tools(agent)
+    rb = run(agent.read_back_details())
+    assert "Here is what I have" in rb
+    assert "confirm" in rb.lower()
+    out = run(agent.confirm_and_submit())
+    assert flow.claim_reference is not None
+    assert flow.claim_reference in out
+    assert flow.current_step() is Step.DONE
+
+
+def test_report_danger_escalates_and_mentions_emergency_numbers(agent, flow):
+    out = run(agent.report_danger("car on fire on the highway"))
+    assert flow.escalation_reason == "danger"
+    assert flow.current_step() is Step.ESCALATED
+    assert "112" in out and "108" in out
+
+
+def test_request_callback_books_and_bad_phone_is_instruction(agent, flow):
+    bad = run(agent.request_callback("caller_request", "after 5 pm", "12"))
+    assert flow.callback_id is None
+    assert "not booked" in bad.lower()
+    ok = run(agent.request_callback("caller_request", "after 5 pm", "9876543210"))
+    assert flow.callback_id is not None
+    assert flow.callback_id in ok
+
+
+def test_publisher_errors_do_not_reach_the_llm(flow):
+    def boom(_payload):
+        raise RuntimeError("room gone")
+
+    agent = ArunAgent(flow, publish_state=boom)
+    out = run(agent.record_field("injuries", "no"))
+    assert flow.draft.injuries is False
+    assert isinstance(out, str)
+
+
+def test_async_publisher_is_awaited(flow):
+    got = []
+
+    async def pub(payload):
+        got.append(payload)
+
+    agent = ArunAgent(flow, publish_state=pub)
+    run(agent.record_field("injuries", "no"))
+    assert len(got) == 1
+
+
+def test_default_publisher_is_noop(flow):
+    agent = ArunAgent(flow)
+    assert isinstance(run(agent.record_field("injuries", "no")), str)
+
+
+# --- state publishing ------------------------------------------------------
+
+
+def test_publish_after_every_state_change(agent, published):
+    run(agent.record_field("injuries", "no"))
+    run(agent.record_field("vehicle_registration", "not a plate"))
+    run(agent.correct_field("injuries", "no"))
+    run(agent.report_danger("smoke"))
+    run(agent.request_callback("danger", "now", "9876543210"))
+    assert len(published) == 5
+    for p in published:
+        assert SNAPSHOT_KEYS <= set(p)
+        assert p["type"] == "claim_state"
+        json.dumps(p)  # JSON-serialisable
+    assert published[0]["last_result"] == {"field": "injuries", "ok": True, "reason": None}
+    assert published[1]["last_result"]["ok"] is False
+    assert published[1]["last_result"]["field"] == "vehicle_registration"
+    assert published[3]["escalation_reason"] == "danger"
+    assert published[3]["step"] == "ESCALATED"
+
+
+def test_publish_on_submit_has_reference(agent, flow, published):
+    fill_via_tools(agent)
+    run(agent.read_back_details())
+    run(agent.confirm_and_submit())
+    last = published[-1]
+    assert last["claim_reference"] == flow.claim_reference
+    assert last["step"] == "DONE"
+    assert last["draft"]["loss_type"] == "own_damage"
+    json.dumps(last)
+
+
+def test_state_snapshot_is_pure_and_json_safe(flow):
+    flow.record("loss_type", "theft")
+    snap = state_snapshot(flow)
+    assert SNAPSHOT_KEYS <= set(snap)
+    assert snap["step"] == flow.current_step().name
+    assert snap["draft"]["loss_type"] == "theft"
+    assert snap["last_result"] is None
+    assert json.loads(json.dumps(snap)) == snap
+
+
+# --- prompt and greeting ---------------------------------------------------
+
+
+def test_system_prompt_rules():
+    p = SYSTEM_PROMPT
+    for phrase in ("Arun, Insure Now's AI assistant", "112", "108", "read_back_details",
+                   "confirm_and_submit", "one question at a time", "record_field",
+                   "correct_field", "report_danger", "request_callback",
+                   "character by character", "English"):
+        assert phrase in p, phrase
+    assert "NEVER state or guess a premium, coverage decision, claim approval, payout amount" in p
+    # "payout" appears only inside that prohibition
+    assert p.count("payout") == 1
+    for word in ("OTP", "PAN", "Aadhaar"):
+        assert word in p
+
+
+def test_greeting():
+    assert "Arun" in GREETING and "Insure Now" in GREETING
+    low = GREETING.lower()
+    assert "no audio recording is stored" in low
+    assert "injured" in low and "danger" in low
+    assert GREETING.rstrip().endswith("?")
+    assert len(GREETING.split()) <= 45
+
+
+def test_agent_uses_system_prompt(agent):
+    assert agent.instructions == SYSTEM_PROMPT
+    names = {t.info.name for t in agent.tools}
+    assert names == {"record_field", "correct_field", "report_danger", "request_callback",
+                     "read_back_details", "confirm_and_submit"}
+    for t in agent.tools:
+        assert t.info.description and len(t.info.description) > 20
+
+
+# --- session factory -------------------------------------------------------
+
+
+def _settings(**kw):
+    return Settings(livekit_url="wss://x", livekit_api_key="k", livekit_api_secret="s", **kw)
+
+
+@pytest.mark.parametrize("kw", [{"stt_provider": "whisper"}, {"tts_provider": "polly"}])
+def test_build_session_unknown_provider(kw):
+    with pytest.raises(ValueError) as e:
+        build_session(_settings(**kw), vad=object(), turn_detector=None)
+    msg = str(e.value)
+    assert "deepgram" in msg or "cartesia" in msg
+
+
+def test_build_session_constructs_offline(monkeypatch):
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "dummy")
+    monkeypatch.setenv("CARTESIA_API_KEY", "dummy")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "dummy")
+    from livekit.agents import AgentSession
+
+    async def make():
+        # The English turn detector needs a running job (inference executor) and
+        # downloaded weights, so a stand-in is injected here; vad loads for real.
+        sentinel = object()
+        return build_session(_settings(), turn_detector=sentinel), sentinel
+
+    session, sentinel = run(make())
+    assert isinstance(session, AgentSession)
+    assert session.turn_detection is sentinel
+    assert session.llm.model == "claude-haiku-5-5"

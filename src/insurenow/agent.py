@@ -1,0 +1,290 @@
+"""Arun, the Insure Now claims voice agent: persona, LLM tools and the session factory.
+
+The tools are thin wrappers over ClaimFlow. They return short plain-text
+instructions for the LLM, never raise into the model, and publish the claim
+state after every change for the browser panel. Nothing here logs field values
+(they are PII); only exception types are logged.
+"""
+
+from __future__ import annotations
+
+import inspect
+import logging
+from typing import Any, Awaitable, Callable
+
+from livekit.agents import Agent, AgentSession, function_tool
+
+# Vendor plugins are imported at module level on purpose: LiveKit plugins must
+# register on the main process at startup (the turn detector's inference runner
+# and `download-files` depend on it). Vendor names appear only here, in
+# build_session, and in config.py.
+from livekit.plugins import anthropic, cartesia, deepgram, silero
+from livekit.plugins.turn_detector.english import EnglishModel
+
+from insurenow.config import Settings
+from insurenow.flow import ClaimFlow, RecordResult
+
+logger = logging.getLogger("insurenow.agent")
+
+STATE_TOPIC = "claim_state"
+
+# Cartesia voice used for Arun (the plugin's default English voice in 1.8.11).
+# Replace with a calm male Indian-English voice from the Cartesia library after
+# listening tests; it is kept as a constant so the change is one line.
+CARTESIA_VOICE_ID = "f786b574-daa5-4673-aa0c-cbe3e8534c02"
+DEEPGRAM_MODEL = "nova-3"
+DEEPGRAM_LANGUAGE = "en-IN"
+
+SUPPORTED_STT = ("deepgram",)
+SUPPORTED_TTS = ("cartesia",)
+
+GREETING = (
+    "Hello, this is Arun, Insure Now's AI assistant. "
+    "I will take the details of your motor claim. "
+    "This call is processed only to register your claim, and no audio recording is stored. "
+    "First, is anyone injured or in danger right now?"
+)
+
+SYSTEM_PROMPT = """\
+You are Arun, Insure Now's AI assistant, on a phone call with an Insure Now policyholder.
+
+# Scope
+- You only register motor-insurance claims (first notice of loss) for existing Insure Now policyholders.
+- You speak English only. Indian English phrasing is fine.
+- The caller is already verified. Never ask for an OTP, PAN, Aadhaar or card numbers. If the caller starts to share them, stop them politely and tell them not to share these.
+
+# Voice and style
+- Be warm, calm and professional.
+- Use short sentences. This is spoken on the phone, so no lists, headings or symbols.
+- Ask one question at a time, then wait for the answer.
+- Never mention tools, functions or "the system" to the caller. Do not invent facts.
+
+# How the call runs
+- The greeting has already asked whether anyone is injured or in danger. Get a clear answer to that safety question first, before anything else.
+- After the caller states any fact, call record_field immediately, once per fact. Callers often give several facts in one sentence: record each one. Never ask again for something already recorded.
+- If record_field says the value was not recorded, tell the caller the reason in one sentence and ask again.
+- Each tool result tells you what to ask next. Follow it.
+- If the caller changes something they already gave, call correct_field with the new value.
+- Read vehicle registration plates, policy numbers and phone numbers back character by character, slowly.
+
+# Confirmation and submission
+- Before submitting you MUST call read_back_details, read the result to the caller, and ask for explicit confirmation that everything is correct.
+- Only after the caller clearly confirms, call confirm_and_submit. If they change anything, correct it and read back again.
+- After submission, give the claim reference slowly, character by character, and the next steps from the tool result.
+
+# Things you must never do
+- NEVER state or guess a premium, coverage decision, claim approval, payout amount or timeline of payment. If asked, say a claims officer will review the claim and respond.
+
+# Safety and escalation
+- If anyone is injured, or there is an emergency or danger, call report_danger (or record the injury with record_field). Advise calling 112 for police or emergency, and 108 for an ambulance. Then offer a callback.
+- If the caller is angry or distressed, asks for a human, or wants anything outside claim registration (quotes, a new policy, billing, policy changes, claim status), offer a callback. Ask for their preferred time window and a phone number first, then call request_callback.
+"""
+
+
+# ---- state payload ----------------------------------------------------------
+
+
+def _last_result_dict(result: RecordResult | None) -> dict | None:
+    if result is None:
+        return None
+    return {"field": result.field, "ok": result.ok, "reason": result.reason}
+
+
+def state_snapshot(flow: ClaimFlow, last_result: RecordResult | None = None) -> dict:
+    """JSON-safe view of the claim for the browser panel (pure; no side effects)."""
+    return {
+        "type": STATE_TOPIC,
+        "step": flow.current_step().name,
+        "draft": flow.draft.to_dict(),
+        "escalation_reason": flow.escalation_reason,
+        "claim_reference": flow.claim_reference,
+        "last_result": _last_result_dict(last_result),
+    }
+
+
+def _noop_publish(_payload: dict) -> None:
+    return None
+
+
+Publisher = Callable[[dict], "Awaitable[None] | None"]
+
+_GENERIC_FAILURE = (
+    "That could not be saved because of a technical problem. Apologise briefly and "
+    "offer a callback: ask for a preferred time window and a phone number."
+)
+
+
+def _record_instruction(result: RecordResult) -> str:
+    if result.ok:
+        parts = [f"Recorded {result.field}"]
+        if result.value is not None:
+            parts[0] += f" as {result.value}"
+        parts[0] += "."
+        if result.reason:
+            parts.append(result.reason)
+        parts.append(f"Next: {result.hint}")
+        return " ".join(parts)
+    return (
+        f"Not recorded: {result.field}. Tell the caller in one sentence: {result.reason} "
+        f"Then ask again. Next: {result.hint}"
+    )
+
+
+# ---- the agent ----------------------------------------------------------------
+
+
+class ArunAgent(Agent):
+    def __init__(self, flow: ClaimFlow, publish_state: Publisher | None = None) -> None:
+        super().__init__(instructions=SYSTEM_PROMPT)
+        self._flow = flow
+        self._publish_state = publish_state or _noop_publish
+
+    @property
+    def flow(self) -> ClaimFlow:
+        return self._flow
+
+    async def publish(self, last_result: RecordResult | None = None) -> None:
+        """Send the current state; a failing publisher never breaks the call."""
+        try:
+            out = self._publish_state(state_snapshot(self._flow, last_result))
+            if inspect.isawaitable(out):
+                await out
+        except Exception as e:  # noqa: BLE001 - the panel is best effort
+            logger.warning("claim state publish failed: %s", type(e).__name__)
+
+    async def _record(self, method: Callable[[str, str], RecordResult], field: str, value: str) -> str:
+        try:
+            result = method(field, value)
+        except Exception as e:  # noqa: BLE001 - never raise into the LLM
+            logger.error("record failed: %s", type(e).__name__)
+            return _GENERIC_FAILURE
+        await self.publish(result)
+        return _record_instruction(result)
+
+    @function_tool
+    async def record_field(self, field: str, value: str) -> str:
+        """Save one fact the caller just stated about their claim. Call it once per fact, right after the caller says it, even when several facts come in one sentence.
+
+        The result says whether it was recorded (with the reason if not) and what to ask next.
+
+        Args:
+            field: One of: injuries, policy_number, vehicle_registration, caller_name, caller_phone, loss_type, loss_date, loss_time, loss_place, narrative, driver_name, driver_licence, driver_is_insured, police_informed, fir_number, drivable, vehicle_location, garage_preference.
+            value: The caller's answer in their own words, for example "no one is hurt", "MH 12 AB 1234", "yesterday evening", "yes".
+        """
+        return await self._record(self._flow.record, field, value)
+
+    @function_tool
+    async def correct_field(self, field: str, value: str) -> str:
+        """Replace a fact that was already recorded, when the caller changes or corrects it. After a correction, read back again before submitting.
+
+        Args:
+            field: The field being corrected (same names as record_field).
+            value: The corrected answer in the caller's own words.
+        """
+        return await self._record(self._flow.correct, field, value)
+
+    @function_tool
+    async def report_danger(self, description: str) -> str:
+        """Call at once if anyone is injured, in danger, or there is any emergency (fire, a crowd, threats, being stuck on a highway). The result says what to tell the caller.
+
+        Args:
+            description: A few words on the danger, for example "car on fire".
+        """
+        try:
+            hint = self._flow.report_danger(description)
+        except Exception as e:  # noqa: BLE001
+            logger.error("report_danger failed: %s", type(e).__name__)
+            hint = ""
+        await self.publish()
+        return (
+            "Emergency. Tell the caller to call 112 for police or emergency and 108 for an "
+            f"ambulance if anyone needs one. Then offer a callback. {hint}"
+        ).strip()
+
+    @function_tool
+    async def request_callback(self, reason: str, preferred_window: str, phone: str) -> str:
+        """Book a callback from a human claims officer. Use it when the caller asks for a human, is angry or distressed, wants anything outside claim registration (quotes, new policy, billing, policy changes, claim status), or after an emergency. Ask for the preferred time window and phone number first.
+
+        Args:
+            reason: Short reason, for example "caller_request", "distressed", "out_of_scope", "danger".
+            preferred_window: When the caller wants to be called, for example "today after 5 pm".
+            phone: The caller's 10 digit mobile number. Leave empty to use the number already recorded.
+        """
+        try:
+            callback_id = self._flow.request_callback(reason, preferred_window, phone)
+        except ValueError as e:
+            return (
+                f"Callback not booked: {e} Ask for a 10 digit mobile number, "
+                "then call request_callback again."
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.error("request_callback failed: %s", type(e).__name__)
+            return "Callback not booked because of a technical problem. Apologise and ask the caller to call back later."
+        await self.publish()
+        return f"Callback booked, reference {callback_id}. {self._flow.next_prompt_hint()}"
+
+    @function_tool
+    async def read_back_details(self) -> str:
+        """Get every recorded claim detail to read back to the caller before submitting. Required before confirm_and_submit."""
+        try:
+            text = self._flow.read_back()
+        except ValueError as e:
+            return f"Cannot read back yet: {e} Next: {self._flow.next_prompt_hint()}"
+        except Exception as e:  # noqa: BLE001
+            logger.error("read_back failed: %s", type(e).__name__)
+            return _GENERIC_FAILURE
+        await self.publish()
+        return (
+            "Read this to the caller slowly, plates and numbers character by character, "
+            f"then ask them to confirm everything is correct. {text}"
+        )
+
+    @function_tool
+    async def confirm_and_submit(self) -> str:
+        """Submit the claim. Only call this after read_back_details and after the caller has clearly confirmed that all the details are correct."""
+        try:
+            self._flow.confirm_and_submit()
+        except ValueError as e:
+            return f"Not submitted: {e} Next: {self._flow.next_prompt_hint()}"
+        except Exception as e:  # noqa: BLE001
+            logger.error("submit failed: %s", type(e).__name__)
+            return _GENERIC_FAILURE
+        await self.publish()
+        return f"Claim submitted. {self._flow.next_prompt_hint()}"
+
+
+# ---- session factory (the only place vendor plugins are chosen) ---------------
+
+_BUILD = object()  # sentinel: construct the default component
+
+
+def build_session(settings: Settings, *, vad: Any = _BUILD, turn_detector: Any = _BUILD) -> AgentSession:
+    """Build the voice pipeline from settings.
+
+    `vad` and `turn_detector` can be injected (prewarmed VAD in the worker; a stand-in
+    in tests, since the English turn detector needs a running job context).
+    """
+    if settings.stt_provider not in SUPPORTED_STT:
+        raise ValueError(
+            f"Unknown STT provider '{settings.stt_provider}'. Supported: {', '.join(SUPPORTED_STT)}."
+        )
+    if settings.tts_provider not in SUPPORTED_TTS:
+        raise ValueError(
+            f"Unknown TTS provider '{settings.tts_provider}'. Supported: {', '.join(SUPPORTED_TTS)}."
+        )
+
+    stt = deepgram.STT(model=DEEPGRAM_MODEL, language=DEEPGRAM_LANGUAGE)
+    tts = cartesia.TTS(voice=CARTESIA_VOICE_ID, language="en")
+    llm = anthropic.LLM(model=settings.llm_model)
+    if vad is _BUILD:
+        vad = silero.VAD.load()
+    if turn_detector is _BUILD:
+        turn_detector = EnglishModel()
+
+    return AgentSession(
+        stt=stt,
+        tts=tts,
+        llm=llm,
+        vad=vad,
+        turn_handling={"turn_detection": turn_detector},
+    )

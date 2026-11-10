@@ -1,0 +1,71 @@
+"""LiveKit worker for Arun. Run: `uv run python -m insurenow.worker dev` (or start, console).
+
+Before the first run, fetch the turn detector weights once:
+`uv run python -m insurenow.worker download-files`.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import date
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+from livekit.agents import AgentServer, JobContext, JobProcess, cli  # noqa: E402
+
+from insurenow.agent import GREETING, STATE_TOPIC, ArunAgent, build_session  # noqa: E402
+from insurenow.config import load_settings  # noqa: E402
+from insurenow.flow import ClaimFlow  # noqa: E402
+from insurenow.store import SqliteClaimStore, seed_policies  # noqa: E402
+
+logger = logging.getLogger("insurenow.worker")
+
+def prewarm(proc: JobProcess) -> None:
+    """Load the VAD once per process, before jobs arrive."""
+    from livekit.plugins import silero
+
+    proc.userdata["vad"] = silero.VAD.load()
+
+
+server = AgentServer(setup_fnc=prewarm)
+
+
+def make_publisher(ctx: JobContext):
+    async def publish(payload: dict) -> None:
+        await ctx.room.local_participant.publish_data(
+            json.dumps(payload), topic=STATE_TOPIC, reliable=True
+        )
+
+    return publish
+
+
+# No agent_name: automatic dispatch, so the dev worker joins every room.
+@server.rtc_session()
+async def entrypoint(ctx: JobContext) -> None:
+    settings = load_settings()
+    await ctx.connect()
+
+    store = SqliteClaimStore(settings.db_path)
+    seed_policies(store)
+
+    async def _close_store() -> None:
+        store.close()
+
+    ctx.add_shutdown_callback(_close_store)
+    flow = ClaimFlow(store, date.today())
+    agent = ArunAgent(flow, publish_state=make_publisher(ctx))
+
+    vad = ctx.proc.userdata.get("vad")
+    session = build_session(settings, **({"vad": vad} if vad is not None else {}))
+    await session.start(agent=agent, room=ctx.room)
+
+    session.say(GREETING, allow_interruptions=False)
+    flow.mark_consent_given()  # the consent notice is in the greeting, now queued
+    await agent.publish()
+
+
+if __name__ == "__main__":
+    cli.run_app(server)
