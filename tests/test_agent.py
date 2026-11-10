@@ -7,6 +7,7 @@ the bound tool runs the coroutine), and plugin construction uses dummy keys.
 
 import asyncio
 import json
+import re
 from datetime import date
 
 import pytest
@@ -90,9 +91,56 @@ def test_record_field_failure_returns_reason_and_does_not_raise(agent, flow):
     assert "not recorded" in out.lower()
 
 
-def test_record_unknown_field_is_an_instruction(agent):
+def test_record_unknown_field_is_model_only_instruction(agent, published):
+    # The bound tool bypasses schema validation, so a bad name reaches the wrapper.
     out = run(agent.record_field("favourite_colour", "blue"))
-    assert "unknown field" in out
+    assert out.startswith("Internal:")
+    assert "do not mention this to the caller" in out
+    assert "vehicle_registration" in out and "injuries" in out
+    assert published == []
+
+
+def test_field_parameter_is_an_enum_in_the_tool_schema(agent):
+    from livekit.agents.llm import utils
+
+    for tool in (agent.record_field, agent.correct_field):
+        schema = utils.build_strict_openai_schema(tool)
+        enum = schema["function"]["parameters"]["properties"]["field"]["enum"]
+        assert "vehicle_registration" in enum and "garage_preference" in enum
+        assert "favourite_colour" not in enum
+
+
+def test_ok_record_frames_one_question(agent):
+    out = run(agent.record_field("injuries", "no"))
+    assert "Ask only about the first item below, one question, then wait" in out
+
+
+def test_third_bad_registration_escalates_without_ask_again(agent, flow):
+    run(agent.record_field("injuries", "no"))
+    for _ in range(2):
+        out = run(agent.record_field("vehicle_registration", "not a plate"))
+        assert "ask again" in out.lower()
+    out = run(agent.record_field("vehicle_registration", "not a plate"))
+    assert flow.current_step() is Step.ESCALATED
+    assert "ask again" not in out.lower()
+    assert out.startswith(flow.next_prompt_hint())
+    assert "request_callback" in out
+
+
+def test_second_unclear_injuries_answer_escalates_with_emergency_advice_first(agent, flow):
+    first = run(agent.record_field("injuries", "hmm"))
+    assert "ask again" in first.lower()
+    out = run(agent.record_field("injuries", "hmm"))
+    assert flow.escalation_reason == "injury"
+    assert "ask again" not in out.lower()
+    assert out.startswith("First advise calling 112")
+    assert "108" in out
+
+
+def test_injury_yes_leads_with_emergency_advice(agent, flow):
+    out = run(agent.record_field("injuries", "yes, my friend is hurt"))
+    assert flow.escalation_reason == "injury"
+    assert out.startswith("First advise calling 112")
 
 
 def test_correct_field_changes_value(agent, flow):
@@ -136,7 +184,7 @@ def test_report_danger_escalates_and_mentions_emergency_numbers(agent, flow):
     out = run(agent.report_danger("car on fire on the highway"))
     assert flow.escalation_reason == "danger"
     assert flow.current_step() is Step.ESCALATED
-    assert "112" in out and "108" in out
+    assert out.count("112") == 1 and out.count("108") == 1
 
 
 def test_request_callback_books_and_bad_phone_is_instruction(agent, flow):
@@ -231,6 +279,46 @@ def test_system_prompt_rules():
     assert p.count("payout") == 1
     for word in ("OTP", "PAN", "Aadhaar"):
         assert word in p
+    assert "record injuries with record_field(field='injuries', ...)" in p
+    assert "use report_danger only for other dangers (fire, threats, unsafe location)" in p
+
+
+_MONEY = re.compile(r"premium|payout|approved|rupees|₹|within \d+ days", re.IGNORECASE)
+# The only sanctioned money-adjacent wording in tool output: the DONE hint's prohibition.
+_DONE_PROHIBITION = "Make no promises about the claim outcome, money or timelines."
+
+
+def _assert_no_money_talk(out):
+    assert not _MONEY.search(out.replace(_DONE_PROHIBITION, "")), out
+
+
+def test_tool_outputs_never_promise_money(flow, published):
+    agent = ArunAgent(flow, publish_state=published.append)
+    outs = [run(agent.record_field(n, v)) for n, v in VALID.items()]
+    outs.append(run(agent.confirm_and_submit()))  # refused before read-back
+    outs.append(run(agent.read_back_details()))
+    done = run(agent.confirm_and_submit())
+    assert _DONE_PROHIBITION in done
+    outs.append(done)
+    for out in outs:
+        _assert_no_money_talk(out)
+
+
+@pytest.mark.parametrize("path", ["danger", "injury", "validation", "callback"])
+def test_escalation_outputs_never_promise_money(flow, path):
+    agent = ArunAgent(flow)
+    if path == "danger":
+        outs = [run(agent.report_danger("fire"))]
+    elif path == "injury":
+        outs = [run(agent.record_field("injuries", "yes someone is hurt"))]
+    elif path == "validation":
+        run(agent.record_field("injuries", "no"))
+        outs = [run(agent.record_field("vehicle_registration", "bad")) for _ in range(3)]
+    else:
+        outs = [run(agent.request_callback("out_of_scope", "after 5 pm", "9876543210"))]
+    outs.append(run(agent.request_callback("caller_request", "now", "9876543210")))
+    for out in outs:
+        _assert_no_money_talk(out)
 
 
 def test_greeting():
@@ -282,3 +370,14 @@ def test_build_session_constructs_offline(monkeypatch):
     assert isinstance(session, AgentSession)
     assert session.turn_detection is sentinel
     assert session.llm.model == "claude-haiku-5-5"
+
+
+def test_vendor_names_stay_out_of_worker():
+    from pathlib import Path
+
+    import insurenow.agent as agent_mod
+
+    src = Path(agent_mod.__file__).with_name("worker.py").read_text().lower()
+    for vendor in ("silero", "deepgram", "cartesia", "anthropic"):
+        assert vendor not in src, vendor
+    assert callable(agent_mod.load_vad)

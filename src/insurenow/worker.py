@@ -12,22 +12,27 @@ from datetime import date
 
 from dotenv import load_dotenv
 
+from insurenow.logging_setup import install_pii_log_filter
+
 load_dotenv()
+# Before the CLI sets up logging: framework DEBUG logs carry `lk.pii.*` extras
+# (tool arguments, transcripts) that must never be printed.
+install_pii_log_filter()
 
 from livekit.agents import AgentServer, JobContext, JobProcess, cli  # noqa: E402
 
-from insurenow.agent import GREETING, STATE_TOPIC, ArunAgent, build_session  # noqa: E402
+from insurenow.agent import GREETING, STATE_TOPIC, ArunAgent, build_session, load_vad  # noqa: E402
 from insurenow.config import load_settings  # noqa: E402
 from insurenow.flow import ClaimFlow  # noqa: E402
 from insurenow.store import SqliteClaimStore, seed_policies  # noqa: E402
 
 logger = logging.getLogger("insurenow.worker")
 
+
 def prewarm(proc: JobProcess) -> None:
     """Load the VAD once per process, before jobs arrive."""
-    from livekit.plugins import silero
-
-    proc.userdata["vad"] = silero.VAD.load()
+    install_pii_log_filter()  # also runs here: job processes are spawned fresh
+    proc.userdata["vad"] = load_vad()
 
 
 server = AgentServer(setup_fnc=prewarm)
@@ -62,8 +67,11 @@ async def entrypoint(ctx: JobContext) -> None:
     session = build_session(settings, **({"vad": vad} if vad is not None else {}))
     await session.start(agent=agent, room=ctx.room)
 
-    session.say(GREETING, allow_interruptions=False)
-    flow.mark_consent_given()  # the consent notice is in the greeting, now queued
+    # Interruptible on purpose: a caller who says "my friend is hurt" over the
+    # greeting must be heard, even if that cuts the greeting short.
+    greeting = session.say(GREETING, allow_interruptions=True)
+    await greeting.wait_for_playout()
+    flow.mark_consent_given()  # the processing / no-recording notice has been played
     await agent.publish()
 
 

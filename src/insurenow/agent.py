@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import inspect
 import logging
-from typing import Any, Awaitable, Callable
+from dataclasses import fields
+from typing import Any, Awaitable, Callable, Literal
 
 from livekit.agents import Agent, AgentSession, function_tool
 
@@ -21,10 +22,16 @@ from livekit.agents import Agent, AgentSession, function_tool
 from livekit.plugins import anthropic, cartesia, deepgram, silero
 from livekit.plugins.turn_detector.english import EnglishModel
 
+from insurenow.claim import ClaimDraft
 from insurenow.config import Settings
 from insurenow.flow import ClaimFlow, RecordResult
 
 logger = logging.getLogger("insurenow.agent")
+
+# Every ClaimDraft field is settable by the model (the same set ClaimFlow accepts).
+FIELD_NAMES: tuple[str, ...] = tuple(f.name for f in fields(ClaimDraft))
+# Built at runtime so the tool schema's `field` is an enum of exactly these names.
+FieldName = Literal[FIELD_NAMES]  # type: ignore[valid-type]
 
 STATE_TOPIC = "claim_state"
 
@@ -76,7 +83,7 @@ You are Arun, Insure Now's AI assistant, on a phone call with an Insure Now poli
 - NEVER state or guess a premium, coverage decision, claim approval, payout amount or timeline of payment. If asked, say a claims officer will review the claim and respond.
 
 # Safety and escalation
-- If anyone is injured, or there is an emergency or danger, call report_danger (or record the injury with record_field). Advise calling 112 for police or emergency, and 108 for an ambulance. Then offer a callback.
+- If anyone is injured, record injuries with record_field(field='injuries', ...); use report_danger only for other dangers (fire, threats, unsafe location). In both cases advise calling 112 for police or emergency, and 108 for an ambulance. Then offer a callback.
 - If the caller is angry or distressed, asks for a human, or wants anything outside claim registration (quotes, a new policy, billing, policy changes, claim status), offer a callback. Ask for their preferred time window and a phone number first, then call request_callback.
 """
 
@@ -114,19 +121,31 @@ _GENERIC_FAILURE = (
 )
 
 
+_ONE_QUESTION = "Next. Ask only about the first item below, one question, then wait:"
+
+_UNKNOWN_FIELD = (
+    "Internal: that field name is not valid; valid field names are "
+    + ", ".join(FIELD_NAMES)
+    + ". Call the tool again with one of them; do not mention this to the caller."
+)
+
+
 def _record_instruction(result: RecordResult) -> str:
+    if result.escalated:
+        # The flow has stopped collecting: lead with its hint (for injury or danger
+        # it starts with the 112/108 advice) and never tell the model to re-ask.
+        status = (f"Recorded {result.field}." if result.ok
+                  else f"Could not record {result.field}.")
+        return f"{result.hint} ({status} Stop collecting claim details.)"
     if result.ok:
-        parts = [f"Recorded {result.field}"]
-        if result.value is not None:
-            parts[0] += f" as {result.value}"
-        parts[0] += "."
+        parts = [f"Recorded {result.field}" + (f" as {result.value}." if result.value is not None else ".")]
         if result.reason:
             parts.append(result.reason)
-        parts.append(f"Next: {result.hint}")
+        parts.append(f"{_ONE_QUESTION} {result.hint}")
         return " ".join(parts)
     return (
         f"Not recorded: {result.field}. Tell the caller in one sentence: {result.reason} "
-        f"Then ask again. Next: {result.hint}"
+        f"Then ask again. {_ONE_QUESTION} {result.hint}"
     )
 
 
@@ -153,6 +172,8 @@ class ArunAgent(Agent):
             logger.warning("claim state publish failed: %s", type(e).__name__)
 
     async def _record(self, method: Callable[[str, str], RecordResult], field: str, value: str) -> str:
+        if field not in FIELD_NAMES:  # only reachable if schema validation is bypassed
+            return _UNKNOWN_FIELD
         try:
             result = method(field, value)
         except Exception as e:  # noqa: BLE001 - never raise into the LLM
@@ -162,19 +183,19 @@ class ArunAgent(Agent):
         return _record_instruction(result)
 
     @function_tool
-    async def record_field(self, field: str, value: str) -> str:
+    async def record_field(self, field: FieldName, value: str) -> str:
         """Save one fact the caller just stated about their claim. Call it once per fact, right after the caller says it, even when several facts come in one sentence.
 
         The result says whether it was recorded (with the reason if not) and what to ask next.
 
         Args:
-            field: One of: injuries, policy_number, vehicle_registration, caller_name, caller_phone, loss_type, loss_date, loss_time, loss_place, narrative, driver_name, driver_licence, driver_is_insured, police_informed, fir_number, drivable, vehicle_location, garage_preference.
+            field: Which claim detail this is.
             value: The caller's answer in their own words, for example "no one is hurt", "MH 12 AB 1234", "yesterday evening", "yes".
         """
         return await self._record(self._flow.record, field, value)
 
     @function_tool
-    async def correct_field(self, field: str, value: str) -> str:
+    async def correct_field(self, field: FieldName, value: str) -> str:
         """Replace a fact that was already recorded, when the caller changes or corrects it. After a correction, read back again before submitting.
 
         Args:
@@ -185,21 +206,19 @@ class ArunAgent(Agent):
 
     @function_tool
     async def report_danger(self, description: str) -> str:
-        """Call at once if anyone is injured, in danger, or there is any emergency (fire, a crowd, threats, being stuck on a highway). The result says what to tell the caller.
+        """Call at once if the caller or anyone else is in danger: fire, threats, an angry crowd, being stuck in an unsafe place. For injuries use record_field with field "injuries" instead. The result says what to tell the caller.
 
         Args:
             description: A few words on the danger, for example "car on fire".
         """
         try:
-            hint = self._flow.report_danger(description)
+            hint = self._flow.report_danger(description)  # leads with the 112/108 advice
         except Exception as e:  # noqa: BLE001
             logger.error("report_danger failed: %s", type(e).__name__)
-            hint = ""
+            hint = ("Tell the caller to call 112 for police or emergency and 108 for an "
+                    "ambulance if anyone needs one. Then offer a callback.")
         await self.publish()
-        return (
-            "Emergency. Tell the caller to call 112 for police or emergency and 108 for an "
-            f"ambulance if anyone needs one. Then offer a callback. {hint}"
-        ).strip()
+        return f"Emergency. {hint}"
 
     @function_tool
     async def request_callback(self, reason: str, preferred_window: str, phone: str) -> str:
@@ -258,6 +277,11 @@ class ArunAgent(Agent):
 _BUILD = object()  # sentinel: construct the default component
 
 
+def load_vad() -> Any:
+    """Load the voice activity detector (called in the worker's prewarm)."""
+    return silero.VAD.load()
+
+
 def build_session(settings: Settings, *, vad: Any = _BUILD, turn_detector: Any = _BUILD) -> AgentSession:
     """Build the voice pipeline from settings.
 
@@ -277,7 +301,7 @@ def build_session(settings: Settings, *, vad: Any = _BUILD, turn_detector: Any =
     tts = cartesia.TTS(voice=CARTESIA_VOICE_ID, language="en")
     llm = anthropic.LLM(model=settings.llm_model)
     if vad is _BUILD:
-        vad = silero.VAD.load()
+        vad = load_vad()
     if turn_detector is _BUILD:
         turn_detector = EnglishModel()
 
