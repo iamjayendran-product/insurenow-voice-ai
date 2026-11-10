@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Insure Now - Admin</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site">
+    <div class="brand"><h1>Insure Now</h1><p class="sub">Claims admin</p></div>
+    <nav aria-label="Pages">
+      <a href="/index.html">Call</a>
+      <a href="/admin.html" aria-current="page">Admin</a>
+      <span class="soon" title="Coming soon">Dashboard (coming soon)</span>
+    </nav>
+  </header>
+  <main id="main" class="admin">
+    <div class="toolbar">
+      <button id="refresh" type="button">Refresh now</button>
+      <span id="updated" class="hint" role="status">Not loaded yet</span>
+    </div>
+    <p id="error" class="error" role="alert" hidden></p>
+    <section aria-labelledby="c-h">
+      <h2 id="c-h">Claims</h2>
+      <div class="table-wrap"><table id="claims"></table></div>
+    </section>
+    <section aria-labelledby="b-h">
+      <h2 id="b-h">Callback requests</h2>
+      <div class="table-wrap"><table id="callbacks"></table></div>
+    </section>
+  </main>
+  <script type="module" src="admin.js"></script>
+</body>
+</html>

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Insure Now - Claims assistant</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site">
+    <div class="brand"><h1>Insure Now</h1><p class="sub">Claims assistant</p></div>
+    <nav aria-label="Pages">
+      <a href="/index.html" aria-current="page">Call</a>
+      <a href="/admin.html">Admin</a>
+      <span class="soon" title="Coming soon">Dashboard (coming soon)</span>
+    </nav>
+  </header>
+
+  <main id="main" class="call">
+    <section class="controls" aria-label="Call controls">
+      <label for="name">Your name (optional)</label>
+      <input id="name" type="text" maxlength="40" autocomplete="name" placeholder="e.g. Rajesh">
+      <button id="call-btn" type="button" class="primary">Start call</button>
+      <button id="mute-btn" type="button" aria-pressed="false" disabled>Mute</button>
+      <span id="status" class="pill" data-status="idle" role="status">Idle</span>
+      <span id="mock-note" class="mock" hidden>Demo replay (no live call)</span>
+    </section>
+    <p id="error" class="error" role="alert" aria-live="assertive" hidden></p>
+
+    <div class="cols">
+      <section class="col" aria-labelledby="t-h">
+        <h2 id="t-h">Conversation</h2>
+        <div id="transcript" class="transcript" role="log" aria-live="polite" aria-relevant="additions text" tabindex="0">
+        </div>
+        <p id="t-empty" class="hint">Press Start call and allow microphone access. Arun will greet you.</p>
+      </section>
+      <section class="col" aria-labelledby="c-h">
+        <h2 id="c-h">Your claim</h2>
+        <div id="claim" class="claim"></div>
+      </section>
+    </div>
+  </main>
+  <div id="audio-sink" aria-hidden="true"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
