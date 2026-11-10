@@ -654,3 +654,21 @@ def test_loss_type_phrase_mapping_fixes(flow, phrase, expected):
     r = flow.record("loss_type", phrase)
     assert r.ok, r.reason
     assert flow.draft.loss_type is expected
+
+
+def test_validation_escalation_hint_has_no_emergency_advice(flow):
+    flow.mark_consent_given()
+    for _ in range(3):
+        flow.record("caller_phone", "12")
+    assert flow.escalation_reason == "validation"
+    hint = flow.next_prompt_hint()
+    assert not any(n in hint for n in ("112", "108", "ambulance", "emergency"))
+    assert hint.startswith("Apologise")
+
+
+@pytest.mark.parametrize("reason", ["injury", "danger"])
+def test_emergency_escalation_hint_leads_with_112_108(flow, reason):
+    flow.mark_consent_given()
+    flow._escalate(reason)
+    hint = flow.next_prompt_hint()
+    assert hint.startswith("First advise calling 112") and "108" in hint
