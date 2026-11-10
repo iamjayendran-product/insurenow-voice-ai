@@ -1,0 +1,467 @@
+"""Claim flow state machine for the FNOL call.
+
+The LLM talks; this module decides what is missing, what is valid and when to
+escalate. The current step is always derived from the draft (never stored), so
+out-of-order or multi-fact answers cannot desync it. No logging: values are PII.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, fields
+from datetime import date
+from enum import Enum
+from typing import Callable
+
+from insurenow.claim import FIR_LOSS_TYPES, CallbackRequest, ClaimDraft, LossType, Policy
+from insurenow.store import ClaimStore
+from insurenow.validators import (
+    ValidationResult,
+    normalize_spoken,
+    validate_licence,
+    validate_loss_date,
+    validate_phone,
+    validate_registration,
+)
+
+
+class Step(Enum):
+    CONSENT = "consent"
+    SAFETY = "safety"
+    POLICY = "policy"
+    LOSS = "loss"
+    NARRATIVE = "narrative"
+    POLICE = "police"
+    VEHICLE = "vehicle"
+    CONFIRM = "confirm"
+    DONE = "done"
+    ESCALATED = "escalated"
+
+
+# Data-collection steps in call order, with the draft fields each one needs.
+STEP_FIELDS: dict[Step, tuple[str, ...]] = {
+    Step.SAFETY: ("injuries",),
+    Step.POLICY: ("policy_number", "vehicle_registration", "caller_name", "caller_phone"),
+    Step.LOSS: ("loss_type", "loss_date", "loss_time", "loss_place"),
+    Step.NARRATIVE: ("narrative", "driver_name", "driver_licence", "driver_is_insured"),
+    Step.POLICE: ("police_informed", "fir_number"),
+    Step.VEHICLE: ("drivable", "vehicle_location"),
+}
+
+MAX_FAILURES = 3
+# Insure Now policy numbers look like IN-AUTO-1001.
+_POLICY_RE = re.compile(r"([A-Z]{2})([A-Z]{4})(\d{4})")
+_EARLIEST = date(1900, 1, 1)
+# Higher wins when a second escalation arrives; anything unlisted is 1.
+_ESCALATION_PRIORITY = {"danger": 3, "injury": 2}
+_EMERGENCY_REASONS = frozenset({"danger", "injury"})
+
+_ASK: dict[str, str] = {
+    "injuries": "Ask whether anyone was hurt and whether everyone is safe now.",
+    "policy_number": "Ask for the policy number; read it back.",
+    "vehicle_registration": "Ask for the vehicle registration number; read it back character by character.",
+    "caller_name": "Ask for the caller's full name.",
+    "caller_phone": "Ask for the caller's 10 digit mobile number; read it back in groups.",
+    "loss_type": "Ask what happened: accident damage, theft, third party injury or property, fire, flood or glass.",
+    "loss_date": "Ask for the date of the incident.",
+    "loss_time": "Ask roughly what time it happened.",
+    "loss_place": "Ask where it happened.",
+    "narrative": "Ask the caller to describe briefly what happened.",
+    "driver_name": "Ask who was driving.",
+    "driver_licence": "Ask for the driver's licence number; read it back character by character.",
+    "driver_is_insured": "Ask whether the driver is covered under the policy.",
+    "police_informed": "Ask whether the police were informed.",
+    "fir_number": "Ask for the FIR number; it is needed for this type of claim.",
+    "drivable": "Ask whether the vehicle can be driven.",
+    "vehicle_location": "Ask where the vehicle is now.",
+}
+
+_LABELS: dict[str, str] = {
+    "policy_number": "Policy number",
+    "vehicle_registration": "Vehicle registration",
+    "caller_name": "Your name",
+    "caller_phone": "Your mobile number",
+    "loss_type": "Type of loss",
+    "loss_date": "Date of incident",
+    "loss_time": "Time",
+    "loss_place": "Place",
+    "narrative": "What happened",
+    "driver_name": "Driver",
+    "driver_licence": "Driving licence",
+    "driver_is_insured": "Driver covered by the policy",
+    "injuries": "Anyone injured",
+    "police_informed": "Police informed",
+    "fir_number": "FIR number",
+    "drivable": "Vehicle drivable",
+    "vehicle_location": "Vehicle location",
+    "garage_preference": "Preferred garage",
+}
+
+_YES = frozenset({"yes", "y", "true", "yeah", "yep", "yup"})
+_NO = frozenset({"no", "n", "false", "nope", "nah"})
+
+# Checked in order; first match wins (third party before generic "damage").
+_LOSS_TYPE_PATTERNS: tuple[tuple[str, LossType], ...] = (
+    (r"\bthird party\b.*\b(injur|hurt)", LossType.THIRD_PARTY_INJURY),
+    (r"\bthird party\b|\bsomeone( else)?'?s\b|\banother (car|vehicle)\b", LossType.THIRD_PARTY_PROPERTY),
+    (r"\b(theft|stolen|stole)\b", LossType.THEFT),
+    (r"\b(fire|burn\w*)\b", LossType.FIRE),
+    (r"\b(flood\w*|water)\b", LossType.FLOOD),
+    (r"\b(glass|windshield|windscreen)\b", LossType.GLASS),
+    (r"\b(own damage|accident|collision|crash\w*|hit|dent\w*)\b", LossType.OWN_DAMAGE),
+)
+
+_DRAFT_FIELDS = frozenset(f.name for f in fields(ClaimDraft))
+
+
+@dataclass(frozen=True)
+class RecordResult:
+    ok: bool
+    field: str
+    value: str | None
+    reason: str | None
+    escalated: bool
+    hint: str
+
+
+@dataclass(frozen=True)
+class _Outcome:
+    """What a field handler decided: the value to store (or a failure reason)."""
+
+    ok: bool
+    stored: object = None
+    shown: str | None = None
+    reason: str | None = None
+    note: str | None = None  # sayable side-effect on success (e.g. date cleared)
+
+
+def _fail(reason: str) -> _Outcome:
+    return _Outcome(False, reason=reason)
+
+
+def _from_validation(v: ValidationResult) -> _Outcome:
+    return _Outcome(True, v.value, v.value) if v.ok else _fail(v.reason or "That did not sound right.")
+
+
+def _sayable(policy_reason: str) -> str:
+    return f"Sorry, {policy_reason}."
+
+
+def _canonical_policy_number(text: str) -> str:
+    """Map dictated forms (I N auto one zero zero one) to IN-AUTO-1001; else stripped upper."""
+    compact = re.sub(r"[^A-Z0-9]", "", normalize_spoken(text))
+    m = _POLICY_RE.fullmatch(compact)
+    return "-".join(m.groups()) if m else re.sub(r"\s+", "", text).upper()
+
+
+def parse_bool(text: str) -> bool | None:
+    word = re.sub(r"[^a-z]", "", text.strip().lower())
+    if word in _YES:
+        return True
+    if word in _NO:
+        return False
+    return None
+
+
+def parse_loss_type(text: str) -> LossType | None:
+    low = text.strip().lower()
+    try:
+        return LossType(low.replace(" ", "_"))
+    except ValueError:
+        pass
+    norm = re.sub(r"[-_]", " ", low).replace("’", "'")
+    for pattern, loss_type in _LOSS_TYPE_PATTERNS:
+        if re.search(pattern, norm):
+            return loss_type
+    return None
+
+
+class ClaimFlow:
+    def __init__(self, store: ClaimStore, today: date):
+        self._store = store
+        self._today = today
+        self.draft = ClaimDraft()
+        self.escalation_reason: str | None = None
+        self.claim_reference: str | None = None
+        self.callback_id: str | None = None
+        self.read_back_done = False
+        self._consent = False
+        self._policy: Policy | None = None
+        self._failures: dict[str, int] = {}
+        self._handlers: dict[str, Callable[[str], _Outcome]] = {
+            "policy_number": self._handle_policy,
+            "vehicle_registration": self._handle_registration,
+            "caller_phone": lambda v: _from_validation(validate_phone(v)),
+            "driver_licence": lambda v: _from_validation(validate_licence(v)),
+            "loss_date": self._handle_loss_date,
+            "loss_type": self._handle_loss_type,
+            "injuries": self._handle_bool,
+            "police_informed": self._handle_bool,
+            "driver_is_insured": self._handle_bool,
+            "drivable": self._handle_bool,
+        }
+
+    # ---- step derivation -------------------------------------------------
+
+    def current_step(self) -> Step:
+        if self.escalation_reason is not None:
+            return Step.ESCALATED
+        if self.claim_reference is not None:
+            return Step.DONE
+        if not self._consent:
+            return Step.CONSENT
+        missing = self.draft.missing_fields()
+        for step, names in STEP_FIELDS.items():
+            if any(n in missing for n in names):
+                return step
+        return Step.CONFIRM
+
+    def _missing_in(self, step: Step) -> list[str]:
+        missing = self.draft.missing_fields()
+        return [n for n in STEP_FIELDS.get(step, ()) if n in missing]
+
+    # ---- state changes (kept separate so events can be emitted later) -----
+
+    def mark_consent_given(self) -> None:
+        self._consent = True
+
+    def _store_field(self, name: str, value: object) -> None:
+        setattr(self.draft, name, value)
+        self.read_back_done = False
+
+    def _clear_field(self, name: str) -> None:
+        setattr(self.draft, name, None)
+        self.read_back_done = False
+
+    def _set_policy(self, policy: Policy) -> None:
+        self._policy = policy
+        self._store_field("policy_number", policy.policy_number)
+
+    def _register_failure(self, name: str) -> None:
+        self._failures[name] = self._failures.get(name, 0) + 1
+        if self._failures[name] >= MAX_FAILURES:
+            self._escalate("validation")
+
+    def _reset_failures(self, name: str) -> None:
+        self._failures.pop(name, None)
+
+    def _escalate(self, reason: str) -> None:
+        current = self.escalation_reason
+        if current is None or _ESCALATION_PRIORITY.get(reason, 1) > _ESCALATION_PRIORITY.get(current, 1):
+            self.escalation_reason = reason
+
+    def _mark_read_back(self) -> None:
+        self.read_back_done = True
+
+    def _set_reference(self, reference: str) -> None:
+        self.claim_reference = reference
+
+    def _set_callback(self, callback_id: str) -> None:
+        self.callback_id = callback_id
+
+    # ---- recording -------------------------------------------------------
+
+    def record(self, field: str, value: str) -> RecordResult:
+        text = "" if value is None else str(value)
+        if field not in _DRAFT_FIELDS:
+            return self._result(False, field, None, f"unknown field '{field}'")
+        if self.claim_reference is not None:
+            return self._result(False, field, None, "The claim has already been submitted.")
+        outcome = self._handlers.get(field, self._handle_text)(text)
+        if not outcome.ok:
+            self._register_failure(field)
+            return self._result(False, field, None, outcome.reason)
+        self._reset_failures(field)
+        if field != "policy_number":  # the policy handler stores via _set_policy
+            self._store_field(field, outcome.stored)
+        if field == "injuries" and outcome.stored is True:
+            self._escalate("injury")
+        return self._result(True, field, outcome.shown, outcome.note)
+
+    def correct(self, field: str, value: str) -> RecordResult:
+        """Same rules as record(); any success clears the read-back so it must be redone."""
+        return self.record(field, value)
+
+    def _result(self, ok: bool, field: str, value: str | None, reason: str | None) -> RecordResult:
+        escalated = self.current_step() is Step.ESCALATED
+        return RecordResult(ok, field, value, reason, escalated, self.next_prompt_hint())
+
+    # ---- field handlers --------------------------------------------------
+
+    @staticmethod
+    def _handle_text(text: str) -> _Outcome:
+        cleaned = re.sub(r"\s+", " ", text).strip()
+        if not cleaned:
+            return _fail("I did not catch that. Could you say it again?")
+        return _Outcome(True, cleaned, cleaned)
+
+    @staticmethod
+    def _handle_bool(text: str) -> _Outcome:
+        parsed = parse_bool(text)
+        if parsed is None:
+            return _fail("Sorry, was that a yes or a no?")
+        return _Outcome(True, parsed, "yes" if parsed else "no")
+
+    @staticmethod
+    def _handle_loss_type(text: str) -> _Outcome:
+        parsed = parse_loss_type(text)
+        if parsed is None:
+            return _fail(
+                "I could not tell the type of loss. Was it accident damage, theft, "
+                "injury or damage to a third party, fire, flood or broken glass?"
+            )
+        return _Outcome(True, parsed, parsed.value)
+
+    def _handle_loss_date(self, text: str) -> _Outcome:
+        if self._policy is not None:
+            start, end = self._policy.start_date, self._policy.end_date
+        else:  # policy-free window; re-checked once the policy is known
+            start, end = _EARLIEST, self._today
+        return _from_validation(validate_loss_date(text, self._today, start, end))
+
+    def _handle_registration(self, text: str) -> _Outcome:
+        v = validate_registration(text)
+        if not v.ok:
+            return _from_validation(v)
+        if self._policy is not None:
+            ok, why = self._policy.covers(self._policy.start_date, v.value)
+            if not ok:
+                return _fail(_sayable(why))
+        return _Outcome(True, v.value, v.value)
+
+    def _handle_policy(self, text: str) -> _Outcome:
+        number = _canonical_policy_number(text)
+        policy = self._store.get_policy(number) if number else None
+        if policy is None:
+            return _fail(
+                "I could not find a policy with that number. "
+                "Please check your policy document and read it out again."
+            )
+        # Period is checked against the loss date below, not here, so a policy
+        # that lapsed after the incident is not wrongly refused.
+        vehicle = self.draft.vehicle_registration or policy.vehicle_registration
+        ok, why = policy.covers(policy.start_date, vehicle)
+        if not ok:
+            return _fail(_sayable(why))
+        self._set_policy(policy)
+        return _Outcome(True, policy.policy_number, policy.policy_number, note=self._recheck_loss_date(policy))
+
+    def _recheck_loss_date(self, policy: Policy) -> str | None:
+        if self.draft.loss_date is None:
+            return None
+        if policy.start_date <= date.fromisoformat(self.draft.loss_date) <= policy.end_date:
+            return None
+        self._clear_field("loss_date")
+        return (
+            "Policy found, but the incident date you gave is outside the policy period "
+            f"({_spoken_date(policy.start_date)} to {_spoken_date(policy.end_date)}). "
+            "Please confirm the date of the incident."
+        )
+
+    # ---- escalation and callbacks ----------------------------------------
+
+    def report_danger(self, description: str) -> str:
+        """Caller is in danger: escalate at once. The description is not stored or logged."""
+        self._escalate("danger")
+        return self.next_prompt_hint()
+
+    def request_callback(self, reason: str, preferred_window: str, phone: str) -> str:
+        number = phone if phone and phone.strip() else (self.draft.caller_phone or "")
+        v = validate_phone(number)
+        if not v.ok:
+            raise ValueError(v.reason)
+        self._escalate((reason or "").strip() or "caller_request")
+        req = CallbackRequest(
+            reason=self.escalation_reason,
+            preferred_window=(preferred_window or "").strip(),
+            phone=v.value,
+            claim_snapshot=self.draft.to_dict(),
+        )
+        self._set_callback(self._store.save_callback(req))
+        return self.callback_id
+
+    # ---- confirmation ----------------------------------------------------
+
+    def read_back(self) -> str:
+        step = self.current_step()
+        if step is not Step.CONFIRM:
+            raise ValueError(f"read_back is only allowed at CONFIRM, the call is at {step.name}.")
+        lines = [
+            f"{_LABELS[f.name]}: {_spoken_value(f.name, getattr(self.draft, f.name))}."
+            for f in fields(ClaimDraft)
+            if getattr(self.draft, f.name) is not None
+        ]
+        self._mark_read_back()
+        return "Here is what I have. " + " ".join(lines)
+
+    def confirm_and_submit(self) -> str:
+        step = self.current_step()
+        if step is not Step.CONFIRM:
+            missing = ", ".join(self.draft.missing_fields()) or "none"
+            raise ValueError(
+                f"Cannot submit from step {step.name}; missing fields: {missing}."
+            )
+        if not self.read_back_done:
+            raise ValueError("Call read_back and get the caller's confirmation before submitting.")
+        self._set_reference(self._store.save_claim(self.draft))
+        return self.claim_reference
+
+    # ---- hints -------------------------------------------------------------
+
+    def next_prompt_hint(self) -> str:
+        step = self.current_step()
+        if step is Step.ESCALATED:
+            return self._escalated_hint()
+        if step is Step.DONE:
+            return self._done_hint()
+        if step is Step.CONSENT:
+            return "Ask the caller for consent to record this call and take their claim details."
+        if step is Step.CONFIRM:
+            if self.read_back_done:
+                return ("If the caller confirms, call confirm_and_submit; "
+                        "if they change anything, correct it and read back again.")
+            return "Read back everything using read_back, then ask the caller to confirm."
+        return " ".join(_ASK[n] for n in self._missing_in(step))
+
+    def _escalated_hint(self) -> str:
+        first = ""
+        if self.escalation_reason in _EMERGENCY_REASONS:
+            first = "First advise calling 112 (police/emergency) or 108 (ambulance). "
+        if self.callback_id is not None:
+            return first + f"A callback is booked ({self.callback_id}); confirm it and end the call politely."
+        return first + (
+            "Apologise briefly, take a callback request (preferred time window and phone "
+            "number) with request_callback, and end the call politely."
+        )
+
+    def _done_hint(self) -> str:
+        docs = "RC, driving licence and policy copy"
+        if self.draft.loss_type in FIR_LOSS_TYPES or self.draft.fir_number:
+            docs = "RC, driving licence, policy copy and the FIR copy"
+        spelled = " ".join(self.claim_reference)
+        return (
+            f"Give the claim reference {self.claim_reference} (say it as {spelled}). "
+            f"Explain that a surveyor will contact them and to keep these documents ready: {docs}. "
+            "Make no promises about the claim outcome, money or timelines."
+        )
+
+
+# ---- spoken formatting (module level, pure) ---------------------------------
+
+
+def _spoken_date(d: date) -> str:
+    return f"{d.day} {d.strftime('%B %Y')}"
+
+
+def _spoken_value(name: str, value: object) -> str:
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, LossType):
+        return value.value.replace("_", " ")
+    if name == "loss_date":
+        return _spoken_date(date.fromisoformat(value))
+    if name == "vehicle_registration":
+        return " ".join(value)
+    if name == "caller_phone" and len(value) == 10:
+        return f"{value[:5]} {value[5:]}"
+    return str(value)
