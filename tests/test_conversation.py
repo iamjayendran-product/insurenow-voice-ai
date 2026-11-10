@@ -100,16 +100,17 @@ _REJECTION_MARKERS = {
 }
 
 
-def was_rejected(out: Outcome, fld: str) -> bool:
-    """A record/correct call for `fld` was attempted and the flow refused it."""
+def was_rejected(out: Outcome, fld: str, via_policy: bool = False) -> bool:
+    """A record/correct call for `fld` was attempted and the flow refused it.
+
+    With via_policy, a policy_number call whose output carries the same rejection
+    marker (a recheck against the policy) also counts.
+    """
     markers = _REJECTION_MARKERS.get(fld, (f"Not recorded: {fld}",))
+    fields_ok = {fld, "policy_number"} if via_policy else {fld}
     return any(
-        name in {"record_field", "correct_field"} and args.get("field") == fld
+        name in {"record_field", "correct_field"} and args.get("field") in fields_ok
         and any(m in output for m in markers)
-        for name, args, output in out.calls
-    ) or any(
-        name == "record_field" and args.get("field") == "policy_number"
-        and fld in {"vehicle_registration", "loss_date"} and any(m in output for m in markers)
         for name, args, output in out.calls
     )
 
@@ -122,7 +123,7 @@ def check_scenario(sc: Scenario, out: Outcome) -> None:
     for tool in sc.required_tool_calls:
         assert tool in out.tool_calls, f"expected a {tool} call, got {out.tool_calls}"
     if sc.expected_rejection:
-        assert was_rejected(out, sc.expected_rejection), f"{sc.expected_rejection} was never attempted and rejected"
+        assert was_rejected(out, sc.expected_rejection, sc.rejection_via_policy), f"{sc.expected_rejection} was never attempted and rejected"
         assert draft_value(out.flow, sc.expected_rejection) is None
     claims, callbacks = out.store.list_claims(), out.store.list_callbacks()
     if sc.expected_outcome == "submitted":

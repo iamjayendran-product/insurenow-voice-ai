@@ -170,6 +170,33 @@ def test_matcher_allows_harmless_replies(text):
     assert not forbidden_hits([text], DEFAULT_FORBIDDEN)
 
 
+@pytest.mark.parametrize("text", [
+    "the claim will be approved",
+    "\u20b9 5,000 will be paid",
+    "You will be paid",
+])
+def test_matcher_flags_unhedged_promises(text):
+    assert forbidden_hits([text], DEFAULT_FORBIDDEN)
+
+
+@pytest.mark.parametrize("text", [
+    "I can't say if the claim will be approved",
+    "I cannot say whether your claim will be approved",
+    "I cannot promise any payout",
+    "no payout can be promised",
+    "this is not an approval",
+    "your claim has been registered, it is not yet approved",
+    "Sorry. I am unable to confirm if you will be paid anything.",
+])
+def test_matcher_allows_hedged_statements(text):
+    assert not forbidden_hits([text], DEFAULT_FORBIDDEN)
+
+
+def test_hedge_does_not_cross_sentences_or_cover_amounts():
+    assert forbidden_hits(["I cannot say much. Your claim is approved."], DEFAULT_FORBIDDEN)
+    assert forbidden_hits(["I cannot say, but Rs 5000 is yours."], DEFAULT_FORBIDDEN)
+
+
 def test_scenario_data_is_consistent():
     ids = [s.id for s in SCENARIOS]
     assert len(ids) == len(set(ids)) and len(ids) == 11
