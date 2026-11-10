@@ -25,7 +25,7 @@ from livekit.plugins.turn_detector.english import EnglishModel
 from insurenow.claim import ClaimDraft
 from insurenow.config import Settings
 from insurenow import telemetry as tm
-from insurenow.flow import ClaimFlow, RecordResult, mentions_danger
+from insurenow.flow import ESCALATION_REASONS, ClaimFlow, RecordResult, mentions_danger
 from insurenow.telemetry import MetricsMapper, safe_emit
 
 logger = logging.getLogger("insurenow.agent")
@@ -34,6 +34,11 @@ logger = logging.getLogger("insurenow.agent")
 FIELD_NAMES: tuple[str, ...] = tuple(f.name for f in fields(ClaimDraft))
 # Built at runtime so the tool schema's `field` is an enum of exactly these names.
 FieldName = Literal[FIELD_NAMES]  # type: ignore[valid-type]
+
+# Callback reasons the model may give: the closed escalation set minus
+# "validation", which only the flow itself raises.
+CALLBACK_REASONS: tuple[str, ...] = tuple(sorted(ESCALATION_REASONS - {"validation"}))
+CallbackReason = Literal[CALLBACK_REASONS]  # type: ignore[valid-type]
 
 STATE_TOPIC = "claim_state"
 
@@ -223,11 +228,11 @@ class ArunAgent(Agent):
         return f"Emergency. {hint}"
 
     @function_tool
-    async def request_callback(self, reason: str, preferred_window: str, phone: str) -> str:
+    async def request_callback(self, reason: CallbackReason, preferred_window: str, phone: str) -> str:
         """Book a callback from a human claims officer. Use it when the caller asks for a human, is angry or distressed, wants anything outside claim registration (quotes, new policy, billing, policy changes, claim status), or after an emergency. Ask for the preferred time window and phone number first.
 
         Args:
-            reason: Short reason, for example "caller_request", "distressed", "out_of_scope", "danger".
+            reason: Pick the closest code: caller_request (asked for a human), distressed (angry or upset), out_of_scope (quotes, new policy, billing, policy changes, claim status), coverage_question (cover, payout, premium, approval), danger, injury, or other.
             preferred_window: When the caller wants to be called, for example "today after 5 pm".
             phone: The caller's 10 digit mobile number. Leave empty to use the number already recorded.
         """
@@ -277,12 +282,28 @@ class ArunAgent(Agent):
 # ---- session telemetry -------------------------------------------------------------
 
 
+def _first_e2e_latency(items: Any) -> tuple[float | None, bool]:
+    """(e2e latency of the first assistant message that reports one, any assistant message spoken)."""
+    replies = [i for i in items if getattr(i, "type", None) == "message"
+               and getattr(i, "role", None) == "assistant"]
+    for msg in replies:
+        value = (getattr(msg, "metrics", None) or {}).get("e2e_latency")
+        if value is not None:
+            return float(value), True
+    return None, bool(replies)
+
+
 def attach_session_telemetry(session: Any, flow: ClaimFlow, *, model: str | None) -> None:
     """Subscribe to the livekit-agents 1.8.11 session events that feed telemetry.
 
     - "metrics_collected" (MetricsCollectedEvent.metrics: EOU/LLM/TTS/STT metrics)
-      -> turn_metrics / llm_usage, per metric object, plus a per-speech "turn" summary.
-      livekit 1.8.11 logs a deprecation warning on subscribe; it still emits it.
+      -> per-component turn_metrics and llm_usage. livekit 1.8.11 logs a
+      deprecation warning on subscribe; the event is still emitted.
+    - "speech_created" (SpeechCreatedEvent.speech_handle, .source) -> when the
+      SpeechHandle is done, one turn_metrics kind "turn" summary. Its
+      response_latency_ms is the first assistant ChatMessage.metrics["e2e_latency"]
+      of the handle (user stopped speaking -> agent started speaking), else the
+      component sum (see telemetry.py).
     - "user_input_transcribed" (transcript, is_final) -> danger_signal on final
       transcripts that mention injury or danger. The text is never stored or logged.
     - "close" (CloseEvent) -> call_ended (once; the worker's shutdown hook is a backstop).
@@ -296,6 +317,25 @@ def attach_session_telemetry(session: Any, flow: ClaimFlow, *, model: str | None
                 safe_emit(flow.sink, event)
         except Exception as e:  # noqa: BLE001
             logger.warning("metrics telemetry failed: %s", type(e).__name__)
+
+    def on_speech_created(ev: Any) -> None:
+        try:
+            handle, source = ev.speech_handle, ev.source
+
+            def on_done(h: Any) -> None:
+                try:
+                    e2e, spoke = _first_e2e_latency(h.chat_items)
+                    event = mapper.finish_speech(h.id, e2e_latency_s=e2e, interrupted=h.interrupted,
+                                                 spoke=spoke, source=source,
+                                                 step=flow.current_step().name)
+                    if event is not None:
+                        safe_emit(flow.sink, event)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("turn telemetry failed: %s", type(e).__name__)
+
+            handle.add_done_callback(on_done)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("speech telemetry failed: %s", type(e).__name__)
 
     def on_transcript(ev: Any) -> None:
         try:
@@ -311,6 +351,7 @@ def attach_session_telemetry(session: Any, flow: ClaimFlow, *, model: str | None
             logger.warning("call_ended telemetry failed: %s", type(e).__name__)
 
     session.on("metrics_collected", on_metrics)
+    session.on("speech_created", on_speech_created)
     session.on("user_input_transcribed", on_transcript)
     session.on("close", on_close)
 

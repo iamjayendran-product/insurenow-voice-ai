@@ -35,20 +35,20 @@ class SqliteClaimStore:
             self._shared = self._connect()
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._path, timeout=10, check_same_thread=False, isolation_level=None)
+    def _connect(self, timeout_s: float = 10.0) -> sqlite3.Connection:
+        conn = sqlite3.connect(self._path, timeout=timeout_s, check_same_thread=False, isolation_level=None)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA busy_timeout = 10000")
+        conn.execute(f"PRAGMA busy_timeout = {int(timeout_s * 1000)}")
         return conn
 
     @contextmanager
-    def _tx(self, write: bool = False) -> Iterator[sqlite3.Connection]:
+    def _tx(self, write: bool = False, timeout_s: float = 10.0) -> Iterator[sqlite3.Connection]:
         """Yield a connection; writes run in BEGIN IMMEDIATE with rollback on error."""
         if self._shared is not None:
             with self._lock:
                 yield from self._run(self._shared, write)
         else:
-            conn = self._connect()
+            conn = self._connect(timeout_s)
             try:
                 yield from self._run(conn, write)
             finally:
@@ -185,9 +185,10 @@ class SqliteClaimStore:
 
     # ---- telemetry events (masked by the sink; not part of ClaimStore) ---------
 
-    def add_event(self, event: dict) -> None:
-        """Insert one event dict (Event.to_dict() shape; ts is a UTC ISO string)."""
-        with self._tx(write=True) as conn:
+    def add_event(self, event: dict, busy_timeout_s: float = 10.0) -> None:
+        """Insert one event dict (Event.to_dict() shape; ts is a UTC ISO string).
+        SqliteEventSink calls it from its writer thread with a short busy timeout."""
+        with self._tx(write=True, timeout_s=busy_timeout_s) as conn:
             conn.execute(
                 "INSERT INTO events (call_id, ts, type, step, field, data) VALUES (?,?,?,?,?,?)",
                 (event["call_id"], event["ts"], event["type"], event.get("step"),

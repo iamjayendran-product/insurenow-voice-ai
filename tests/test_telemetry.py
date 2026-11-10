@@ -156,6 +156,7 @@ def test_sqlite_sink_and_list_events_filters(kind, tmp_path):
     sink.emit(_ev("a", T0, t.CALL_STARTED))
     sink.emit(_ev("a", T0 + timedelta(seconds=5), t.STEP_ENTERED))
     sink.emit(_ev("b", T0 + timedelta(seconds=10), t.CALL_STARTED))
+    assert sink.flush(timeout=5)
     assert len(s.list_events()) == 3
     assert [e["call_id"] for e in s.list_events(call_id="a")] == ["a", "a"]
     assert [e["type"] for e in s.list_events(types=[t.CALL_STARTED])] == ["call_started"] * 2
@@ -166,8 +167,9 @@ def test_sqlite_sink_and_list_events_filters(kind, tmp_path):
 
 
 def test_sqlite_sink_masks_data(store):
-    SqliteEventSink(store).emit(Event(call_id="a", ts=T0, type=t.CORRECTION,
-                                      data={"caller_phone": "9876543210"}))
+    sink = SqliteEventSink(store)
+    sink.emit(Event(call_id="a", ts=T0, type=t.CORRECTION, data={"caller_phone": "9876543210"}))
+    sink.close()
     assert "9876543210" not in json.dumps(store.list_events())
 
 
@@ -186,6 +188,8 @@ def test_sqlite_sink_is_thread_safe(kind, tmp_path):
         th.start()
     for th in threads:
         th.join()
+    assert sink.flush(timeout=10)
+    assert sink.dropped == 0
     assert len(s.list_events()) == 100
     assert len(s.list_events(call_id="c3")) == 20
 
@@ -353,7 +357,8 @@ def test_call_ended_once_with_outcome(flow, sink, clock):
     flow.end_call()
     flow.end_call()
     [ev] = of_type(sink, t.CALL_ENDED)
-    assert ev.data == {"duration_s": 30.0, "final_step": "DONE", "completed": True, "abandoned": False}
+    assert ev.data == {"duration_s": 30.0, "final_step": "DONE", "completed": True, "abandoned": False,
+                       "events_dropped": 0}
 
 
 def test_call_ended_abandoned(flow, sink):
@@ -362,6 +367,13 @@ def test_call_ended_abandoned(flow, sink):
     [ev] = of_type(sink, t.CALL_ENDED)
     assert ev.data["final_step"] == "POLICY"
     assert ev.data["completed"] is False and ev.data["abandoned"] is True
+
+
+def test_escalated_call_is_not_abandoned(flow, sink):
+    flow.record("injuries", "yes, my friend is bleeding")  # no callback booked
+    flow.end_call()
+    [ev] = of_type(sink, t.CALL_ENDED)
+    assert ev.data["completed"] is False and ev.data["abandoned"] is False
 
 
 def test_happy_path_sequence_has_no_pii(flow, sink):
@@ -433,7 +445,8 @@ def test_events_from_metrics_llm_gives_turn_and_usage():
     assert turn.type == t.TURN_METRICS
     assert turn.data == {"kind": "llm", "speech_id": "sp1", "request_id": "req1", "llm_ttft_ms": 600.0}
     assert usage.type == t.LLM_USAGE
-    assert usage.data == {"model": "claude-x", "prompt_tokens": 900, "completion_tokens": 40,
+    assert usage.data == {"model": "claude-x", "provider": "anthropic", "prompt_tokens": 900,
+                          "completion_tokens": 40, "prompt_cached_tokens": 0,
                           "speech_id": "sp1", "request_id": "req1"}
 
 
@@ -451,14 +464,48 @@ def test_events_from_metrics_tts_stt_and_unknown():
     assert events_from_metrics("c", SimpleNamespace(type="vad_metrics"), lambda: T0) == []
 
 
-def test_metrics_mapper_emits_turn_summary_once_per_speech():
+def test_mapper_map_emits_components_only():
     m = MetricsMapper("c", lambda: T0, model="m")
-    out = m.map(eou()) + m.map(llm()) + m.map(tts()) + m.map(tts())
-    summaries = [e for e in out if e.type == t.TURN_METRICS and e.data["kind"] == "turn"]
-    assert len(summaries) == 1
-    assert summaries[0].data == {"kind": "turn", "speech_id": "sp1", "eou_delay_ms": 400.0,
-                                 "llm_ttft_ms": 600.0, "tts_ttfb_ms": 250.0,
-                                 "response_latency_ms": 1250.0}
+    out = m.map(eou()) + m.map(llm()) + m.map(tts())
+    assert all(e.data.get("kind") != "turn" for e in out)
+
+
+def _turn(ev):
+    assert ev.type == t.TURN_METRICS and ev.data["kind"] == "turn"
+    return ev.data
+
+
+def test_turn_summary_prefers_e2e_latency():
+    m = MetricsMapper("c", lambda: T0)
+    for x in (eou(), llm(), llm(ttft=0.9), tts(), tts()):
+        m.map(x)
+    d = _turn(m.finish_speech("sp1", e2e_latency_s=1.8, source="generate_reply", spoke=True))
+    assert d == {"kind": "turn", "speech_id": "sp1", "source": "generate_reply", "spoke": True,
+                 "interrupted": False, "eou_delay_ms": 400.0, "llm_ttft_ms": 600.0,
+                 "tts_ttfb_ms": 250.0, "response_latency_ms": 1800.0, "latency_source": "e2e"}
+    assert m.finish_speech("sp1", e2e_latency_s=1.8) is None  # at most once per speech
+
+
+def test_turn_summary_falls_back_to_components():
+    m = MetricsMapper("c", lambda: T0)
+    for x in (eou(), llm(), tts()):
+        m.map(x)
+    d = _turn(m.finish_speech("sp1"))
+    assert d["response_latency_ms"] == 1250.0 and d["latency_source"] == "components"
+
+
+def test_turn_summary_unknown_when_eou_not_detected_or_missing():
+    m = MetricsMapper("c", lambda: T0)
+    zero = eou()
+    zero.end_of_utterance_delay = 0.0
+    for x in (zero, llm(), tts()):
+        m.map(x)
+    d = _turn(m.finish_speech("sp1"))
+    assert d["response_latency_ms"] is None and d["latency_source"] is None
+    m.map(eou("sp2"))  # interrupted: no LLM / TTS
+    d = _turn(m.finish_speech("sp2", interrupted=True, spoke=False))
+    assert d["response_latency_ms"] is None and d["interrupted"] is True
+    assert "llm_ttft_ms" not in d
 
 
 def test_metrics_with_real_livekit_classes():
@@ -467,7 +514,7 @@ def test_metrics_with_real_livekit_classes():
     e = EOUMetrics(timestamp=1.0, end_of_utterance_delay=0.1, transcription_delay=0.05,
                    on_user_turn_completed_delay=0.0, speech_id="s")
     lm = LLMMetrics(label="l", request_id="r", timestamp=1.0, duration=1.0, ttft=0.3,
-                    cancelled=False, completion_tokens=1, prompt_tokens=2, prompt_cached_tokens=0,
+                    cancelled=False, completion_tokens=1, prompt_tokens=2, prompt_cached_tokens=1,
                     total_tokens=3, tokens_per_second=1.0, speech_id="s")
     ts = TTSMetrics(label="t", request_id="r2", timestamp=1.0, ttfb=0.2, duration=1.0,
                     audio_duration=1.0, cancelled=False, characters_count=5, streamed=True,
@@ -475,9 +522,116 @@ def test_metrics_with_real_livekit_classes():
     m = MetricsMapper("c", lambda: T0, model="fallback")
     out = m.map(e) + m.map(lm) + m.map(ts)
     usage = [x for x in out if x.type == t.LLM_USAGE][0]
-    assert usage.data["model"] == "fallback"
-    turn = [x for x in out if x.data.get("kind") == "turn"][0]
-    assert turn.data["response_latency_ms"] == pytest.approx(600.0)
+    assert usage.data["model"] == "fallback" and usage.data["prompt_cached_tokens"] == 1
+    assert _turn(m.finish_speech("s"))["response_latency_ms"] == pytest.approx(600.0)
+
+
+def test_stt_tts_events_carry_model_and_provider_when_exposed():
+    x = tts()
+    x.metadata = SimpleNamespace(model_name="sonic-2", model_provider="cartesia")
+    [ev] = events_from_metrics("c", x, lambda: T0)
+    assert ev.data["model"] == "sonic-2" and ev.data["provider"] == "cartesia"
+
+
+# ---- async writer ---------------------------------------------------------------
+
+
+def test_sqlite_sink_emit_does_not_block_and_drops_oldest_on_overflow(store):
+    sink = SqliteEventSink(store, maxsize=3, start=False)
+    for i in range(5):
+        sink.emit(_ev(f"c{i}", T0, t.TURN_METRICS))
+    assert sink.dropped == 2
+    assert store.list_events() == []  # nothing written until the writer runs
+    sink.start()
+    assert sink.flush(timeout=5)
+    assert [e["call_id"] for e in store.list_events()] == ["c2", "c3", "c4"]
+    sink.close()
+
+
+def test_sqlite_sink_swallows_and_counts_write_failures():
+    class Broken:
+        def add_event(self, event, busy_timeout_s=None):
+            raise RuntimeError("locked")
+
+    sink = SqliteEventSink(Broken(), retry_delay_s=0)
+    sink.emit(_ev("a", T0, t.CALL_STARTED))
+    assert sink.flush(timeout=5)
+    assert sink.failed == 1
+    sink.close()
+
+
+def test_call_ended_reports_dropped_events(store, clock):
+    class Lossy(MemorySink):
+        dropped = 7
+
+    s = Lossy()
+    f = ClaimFlow(store, TODAY, sink=CompositeSink(s, MemorySink()), clock=clock)
+    f.start_call()
+    f.end_call()
+    assert of_type(s, t.CALL_ENDED)[0].data["events_dropped"] == 7
+
+
+# ---- PII through every sink -----------------------------------------------------------
+
+
+@pytest.fixture
+def all_sinks(store, clock, caplog):
+    mem, db = MemorySink(), SqliteEventSink(store)
+    f = ClaimFlow(store, TODAY, sink=CompositeSink(mem, db, t.JsonLogSink()), clock=clock)
+    caplog.set_level(logging.INFO, logger="insurenow.events")
+    f.start_call(model="m")
+    f.mark_consent_given()
+
+    def blobs():
+        db.flush(timeout=5)
+        logs = "\n".join(r.getMessage() for r in caplog.records if r.name == "insurenow.events")
+        return {"memory": json.dumps([e.to_dict() for e in mem.events]),
+                "rows": json.dumps(store.list_events()), "log": logs}
+
+    yield f, mem, blobs
+    db.close()
+
+
+LEAKY = ("Rajesh", "Kumar", "IN-AUTO-1001", "9876543210", "98765", "after 5")
+
+
+def test_callback_free_text_reason_never_reaches_events(all_sinks, store):
+    f, mem, blobs = all_sinks
+    f.record("injuries", "no")
+    f.request_callback("Rajesh Kumar policy IN-AUTO-1001 angry, call 9876543210",
+                       "after 5 pm", "9876543210")
+    assert f.escalation_reason == "distressed"
+    assert store.list_callbacks()[0]["reason"] == "distressed"
+    assert [e.data["reason"] for e in mem.events if e.type == t.CALLBACK_REQUESTED] == ["distressed"]
+    for where, blob in blobs().items():
+        assert blob.count('"call_') >= 1
+        for v in LEAKY:
+            assert v not in blob, (where, v)
+
+
+def test_correct_unknown_field_name_never_reaches_events(all_sinks):
+    f, mem, blobs = all_sinks
+    f.record("injuries", "no")
+    f.correct("call me 9876543210 Rajesh Kumar IN-AUTO-1001", "x")
+    [ev] = [e for e in mem.events if e.type == t.CORRECTION]
+    assert ev.field is None and ev.data == {"ok": False}
+    for where, blob in blobs().items():
+        for v in LEAKY:
+            assert v not in blob, (where, v)
+
+
+@pytest.mark.parametrize("text,code", [
+    ("caller_request", "caller_request"), ("Out-of-scope", "out_of_scope"),
+    (" Coverage Question ", "coverage_question"), ("wants to speak to a human", "caller_request"),
+    ("very upset", "distressed"), ("asked for a quote", "out_of_scope"),
+    ("billing", "out_of_scope"), ("will the payout be approved", "coverage_question"),
+    ("Rajesh 9876543210", "other"), ("", "other"), ("danger", "danger"), ("injury", "injury"),
+])
+def test_normalise_reason(text, code):
+    from insurenow.flow import ESCALATION_REASONS, normalise_reason
+
+    assert normalise_reason(text) == code
+    assert code in ESCALATION_REASONS
 
 
 def test_every_validator_and_handler_reason_has_a_specific_code(flow, sink):

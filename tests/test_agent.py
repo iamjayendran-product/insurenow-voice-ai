@@ -427,17 +427,32 @@ def test_tools_publish_and_emit_events_with_memory_sink(tele):
     assert "9876543210" not in blob and "MH12AB1234" not in blob
 
 
-def test_attach_session_telemetry_maps_metrics_transcripts_and_close(tele):
+class FakeSpeech:
+    def __init__(self, id_, items=(), interrupted=False):
+        self.id = id_
+        self.chat_items = list(items)
+        self.interrupted = interrupted
+        self._cbs = []
+
+    def add_done_callback(self, cb):
+        self._cbs.append(cb)
+
+    def finish(self):
+        for cb in self._cbs:
+            cb(self)
+
+
+def _speech_created(session, handle, source="generate_reply"):
+    from types import SimpleNamespace
+
+    session.fire("speech_created", SimpleNamespace(speech_handle=handle, source=source, user_initiated=True))
+
+
+def _components(session, sid):
     from types import SimpleNamespace
 
     from livekit.agents.metrics import EOUMetrics, LLMMetrics, TTSMetrics
 
-    from insurenow.agent import attach_session_telemetry
-
-    flow, sink = tele
-    session = FakeSession()
-    attach_session_telemetry(session, flow, model="claude-test")
-    sid = "speech_1"
     for m in (
         EOUMetrics(timestamp=1.0, end_of_utterance_delay=0.5, transcription_delay=0.1,
                    on_user_turn_completed_delay=0.0, speech_id=sid),
@@ -448,6 +463,29 @@ def test_attach_session_telemetry_maps_metrics_transcripts_and_close(tele):
                    cancelled=False, characters_count=5, streamed=True, speech_id=sid),
     ):
         session.fire("metrics_collected", SimpleNamespace(metrics=m))
+
+
+def test_attach_session_telemetry_maps_metrics_transcripts_and_close(tele):
+    from types import SimpleNamespace
+
+    from livekit.agents.llm import ChatMessage
+
+    from insurenow.agent import attach_session_telemetry
+
+    flow, sink = tele
+    session = FakeSession()
+    attach_session_telemetry(session, flow, model="claude-test")
+    tool_call = SimpleNamespace(type="function_call")
+    first = ChatMessage(role="assistant", content=["one moment"], metrics={"e2e_latency": 1.5})
+    later = ChatMessage(role="assistant", content=["done"], metrics={"e2e_latency": 4.0})
+    handle = FakeSpeech("speech_1", items=[tool_call, first, later])
+    _speech_created(session, handle)
+    _components(session, "speech_1")
+    handle.finish()
+    handle.finish()  # duplicate done: still one summary
+    greeting = FakeSpeech("speech_0")
+    _speech_created(session, greeting, source="say")
+    greeting.finish()
     session.fire("user_input_transcribed", SimpleNamespace(transcript="my friend is bleeding", is_final=False))
     session.fire("user_input_transcribed", SimpleNamespace(transcript="my friend is bleeding", is_final=True))
     session.fire("user_input_transcribed", SimpleNamespace(transcript="no one is hurt", is_final=True))
@@ -457,21 +495,44 @@ def test_attach_session_telemetry_maps_metrics_transcripts_and_close(tele):
     by_type = {}
     for e in sink.events:
         by_type.setdefault(e.type, []).append(e)
-    turn = [e for e in by_type["turn_metrics"] if e.data["kind"] == "turn"]
-    assert turn[0].data["response_latency_ms"] == pytest.approx(1200.0)
+    turns = {e.data["speech_id"]: e.data for e in by_type["turn_metrics"] if e.data["kind"] == "turn"}
+    assert set(turns) == {"speech_1", "speech_0"}
+    assert turns["speech_1"]["response_latency_ms"] == pytest.approx(1500.0)
+    assert turns["speech_1"]["latency_source"] == "e2e" and turns["speech_1"]["spoke"] is True
+    assert turns["speech_0"]["source"] == "say" and turns["speech_0"]["response_latency_ms"] is None
     assert by_type["llm_usage"][0].data["model"] == "claude-test"
     assert len(by_type["danger_signal"]) == 1 and by_type["danger_signal"][0].data == {}
     assert len(by_type["call_ended"]) == 1
-    assert "bleeding" not in json.dumps([e.to_dict() for e in sink.events])
+    blob = json.dumps([e.to_dict() for e in sink.events])
+    assert "bleeding" not in blob and "one moment" not in blob
 
 
-def test_attach_session_telemetry_never_raises(tele):
+def test_attach_session_telemetry_survives_malformed_events_and_keeps_emitting(tele):
     from types import SimpleNamespace
 
     from insurenow.agent import attach_session_telemetry
 
-    flow, _ = tele
+    flow, sink = tele
     session = FakeSession()
     attach_session_telemetry(session, flow, model=None)
+    before = len(sink.events)
     session.fire("metrics_collected", SimpleNamespace(metrics=object()))
+    session.fire("metrics_collected", SimpleNamespace())
     session.fire("user_input_transcribed", SimpleNamespace())
+    session.fire("speech_created", SimpleNamespace())
+    assert len(sink.events) == before  # nothing emitted for malformed input
+    _components(session, "s9")
+    session.fire("user_input_transcribed", SimpleNamespace(transcript="he is injured", is_final=True))
+    kinds = [e.data.get("kind") for e in sink.events[before:] if e.type == "turn_metrics"]
+    assert kinds == ["eou", "llm", "tts"]
+    assert [e.type for e in sink.events].count("danger_signal") == 1
+
+
+def test_request_callback_reason_is_a_closed_enum(agent):
+    from livekit.agents.llm import utils
+
+    from insurenow.flow import ESCALATION_REASONS
+
+    schema = utils.build_strict_openai_schema(agent.request_callback)
+    enum = set(schema["function"]["parameters"]["properties"]["reason"]["enum"])
+    assert enum <= ESCALATION_REASONS and {"caller_request", "distressed", "other"} <= enum

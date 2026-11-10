@@ -57,6 +57,21 @@ MAX_FAILURES = 3
 # Insure Now policy numbers look like IN-AUTO-1001.
 _POLICY_RE = re.compile(r"([A-Z]{2})([A-Z]{4})(\d{4})")
 _EARLIEST = date(1900, 1, 1)
+# Escalation reasons are a closed set: they reach events, logs and the callbacks
+# table, so caller or LLM free text is never kept (see normalise_reason).
+ESCALATION_REASONS: frozenset[str] = frozenset({
+    "caller_request", "distressed", "out_of_scope", "coverage_question",
+    "danger", "injury", "validation", "other",
+})
+# Checked in order after an exact code match; first hit wins.
+_REASON_KEYWORDS: tuple[tuple[str, str], ...] = (
+    (r"\b(human|agent|person|someone|officer|representative|manager)\b", "caller_request"),
+    (r"\b(angry|upset|distress\w*|frustrat\w*|annoyed|crying|scared|panic\w*)\b", "distressed"),
+    (r"\b(quotes?|new policy|policy change|change\w* (my |the )?policy|billing|bill|renew\w*|status|cancel\w*)\b",
+     "out_of_scope"),
+    (r"\b(coverage|covered|cover|payout|pay out|premium|approve\w*|approval|settle\w*)\b",
+     "coverage_question"),
+)
 # Higher wins when a second escalation arrives; anything unlisted is 1.
 _ESCALATION_PRIORITY = {"danger": 3, "injury": 2}
 _EMERGENCY_REASONS = frozenset({"danger", "injury"})
@@ -194,6 +209,18 @@ def _is_injury_word(words: list[str], i: int) -> bool:
 
 def _negated(words: list[str], i: int) -> bool:
     return any(w in _NEGATORS for w in words[max(0, i - _NEGATION_WINDOW):i])
+
+
+def normalise_reason(text: str | None) -> str:
+    """Map any reason text to a code in ESCALATION_REASONS. Never returns the input text."""
+    raw = (text or "").strip().lower()
+    code = re.sub(r"[\s\-]+", "_", raw)
+    if code in ESCALATION_REASONS:
+        return code
+    for pattern, mapped in _REASON_KEYWORDS:
+        if re.search(pattern, raw):
+            return mapped
+    return "other"
 
 
 def mentions_danger(text: str) -> bool:
@@ -334,7 +361,8 @@ class ClaimFlow:
             "duration_s": self._elapsed_s(),
             "final_step": self.current_step().name,
             "completed": completed,
-            "abandoned": not completed and self.callback_id is None,
+            "abandoned": not completed and self.escalation_reason is None,
+            "events_dropped": int(getattr(self._sink, "dropped", 0) or 0),
         })
 
     def _sync_step(self) -> None:
@@ -397,6 +425,7 @@ class ClaimFlow:
         self._failures.pop(name, None)
 
     def _escalate(self, reason: str) -> None:
+        reason = normalise_reason(reason)  # defence in depth: only closed codes are stored
         current = self.escalation_reason
         if current is None or _ESCALATION_PRIORITY.get(reason, 1) > _ESCALATION_PRIORITY.get(current, 1):
             from_step = self._last_step.name  # the step the caller was in
@@ -451,7 +480,9 @@ class ClaimFlow:
         """Same rules as record(). Any correction, even a rejected one, voids the read-back."""
         self._invalidate_read_back()
         result = self.record(field, value)
-        self.emit_event(tm.CORRECTION, field=field, data={"ok": result.ok})
+        # Only a known field name is emitted: anything else is free text.
+        self.emit_event(tm.CORRECTION, field=field if field in _DRAFT_FIELDS else None,
+                        data={"ok": result.ok})
         return result
 
     def _result(self, ok: bool, field: str, value: str | None, reason: str | None) -> RecordResult:
@@ -563,7 +594,9 @@ class ClaimFlow:
         v = validate_phone(number)
         if not v.ok:
             raise ValueError(v.reason)
-        self._escalate((reason or "").strip() or "caller_request")
+        # Free text is discarded: only the closed code is kept (claim_snapshot
+        # gives the human the context).
+        self._escalate(normalise_reason(reason) if (reason or "").strip() else "caller_request")
         req = CallbackRequest(
             reason=self.escalation_reason,
             preferred_window=(preferred_window or "").strip(),

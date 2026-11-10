@@ -15,8 +15,12 @@ Types and data (step = the step the call was in when the event happened, i.e.
 before the change that caused it; for step_entered, the step just entered)
     call_started        {"model": str | None}
     call_ended          {"duration_s": float, "final_step": str, "completed": bool,
-                         "abandoned": bool}   completed = claim submitted;
-                         abandoned = no claim submitted and no callback booked
+                         "abandoned": bool, "events_dropped": int}
+                         completed = a claim was submitted.
+                         abandoned = no claim submitted AND never escalated
+                         (danger/injury/validation/callback calls are not abandoned).
+                         events_dropped = events the SQLite writer dropped on queue
+                         overflow before this event (this call's sink).
     step_entered        {}  step = the step just entered. Emitted for the initial
                          CONSENT step by start_call() and then whenever the derived
                          step changes (including ESCALATED and DONE)
@@ -28,36 +32,76 @@ before the change that caused it; for step_entered, the step just entered)
                          attempt = consecutive failures for the field (0 when the
                          failure is not counted: unknown_field, already_submitted).
                          For unknown_field, field is None (the name is free text)
-    correction          {"ok": bool}  field = name. Follows that field's own
-                         field_recorded / validation_failed event
+    correction          {"ok": bool}  field = name, or None when the name is not a
+                         ClaimDraft field. Follows that field's own field_recorded /
+                         validation_failed event
     escalated           {"reason": str, "from_step": str} once when the call first
                          escalates; again with {"upgraded": true,
                          "previous_reason": str} when a higher-priority reason
-                         replaces it (validation -> injury -> danger)
+                         replaces it (validation/other codes -> injury -> danger).
+                         from_step = the step at that moment (ESCALATED for upgrades).
+                         reason is always in flow.ESCALATION_REASONS: caller_request,
+                         distressed, out_of_scope, coverage_question, danger, injury,
+                         validation, other. Free text is never kept.
     claim_submitted     {"reference": str, "duration_s": float}
     callback_requested  {"callback_id": str, "reason": str}  reason = the call's
-                         effective escalation reason (as saved on the callback)
-    danger_signal       {}  a final user transcript mentioned injury or danger
-                         (negation aware). No text
-    turn_metrics        one event per LiveKit metric object, data["kind"] says which:
+                         effective escalation code (as saved on the callback). The
+                         preferred window and phone are never in events.
+    danger_signal       {}  a final user transcript used the injury vocabulary of
+                         flow.parse_injuries (hurt, injured, bleeding, ambulance,
+                         hospital, unconscious, fracture, wound, dead, ...), not
+                         negated. No text. It does NOT cover other dangers (fire,
+                         theft, threats), so danger recall measured on it is recall
+                         on that vocabulary only.
+    turn_metrics        data["kind"] says which:
+      Component events, one per LiveKit metric object (first-seen and later ones):
         "eou": {"speech_id"?, "eou_delay_ms", "transcription_delay_ms"}
-        "llm": {"speech_id"?, "request_id"?, "llm_ttft_ms"?}  (absent if no token)
-        "tts": {"speech_id"?, "request_id"?, "tts_ttfb_ms"?, "tts_chars", "tts_audio_s"}
-        "stt": {"request_id"?, "stt_audio_s"}
-        "turn": {"speech_id", "eou_delay_ms", "llm_ttft_ms", "tts_ttfb_ms",
-                 "response_latency_ms"}  emitted once per speech_id by MetricsMapper
-                 when the first EOU, LLM and TTS metrics of that speech are known;
-                 response_latency_ms = eou_delay_ms + llm_ttft_ms + tts_ttfb_ms.
-                 It repeats component values: aggregate component latencies from
-                 the "eou"/"llm"/"tts" events and response latency from "turn".
-    llm_usage           {"model": str | None, "prompt_tokens": int,
-                         "completion_tokens": int, "speech_id"?, "request_id"?}
+               eou_delay_ms = VAD end of speech -> end-of-turn decision;
+               0.0 means "end of speech not detected" (not zero latency).
+        "llm": {"speech_id"?, "request_id"?, "llm_ttft_ms"?}  request start -> first
+               token; absent if no token. A tool-calling reply has several LLM
+               requests under one speech_id.
+        "tts": {"speech_id"?, "request_id"?, "tts_ttfb_ms"?, "tts_chars",
+                "tts_audio_s", "model"?, "provider"?}
+        "stt": {"request_id"?, "stt_audio_s", "model"?, "provider"?}
+      Turn summary, at most one per speech_id, emitted when the LiveKit
+      SpeechHandle is done (also when interrupted or when components are missing):
+        "turn": {"speech_id", "source" ("say" | "generate_reply" | None),
+                 "spoke" (an assistant message was played) | None,
+                 "interrupted", "eou_delay_ms"?, "llm_ttft_ms"?, "tts_ttfb_ms"?
+                 (FIRST value of each for the speech), "response_latency_ms",
+                 "latency_source"}
+               latency_source "e2e": response_latency_ms = the first assistant
+                 ChatMessage.metrics["e2e_latency"] of the speech, i.e. user
+                 stopped speaking -> agent audio started playing (livekit 1.8.11
+                 agent_activity: started_speaking_at - user stopped_speaking_at).
+                 Authoritative; includes tool calls and preemptive generation.
+               latency_source "components": e2e unavailable; eou + first llm ttft
+                 + first tts ttfb. An approximation: it ignores tool time and
+                 playout, and overlaps under preemptive generation.
+               latency_source None: response_latency_ms None (no e2e, a component
+                 missing, or eou_delay_ms <= 0). source "say" (greeting) has no
+                 user turn, so None is expected there.
+               For KPIs: component latencies from the eou/llm/tts events, response
+               latency from "turn" events with latency_source not None.
+    llm_usage           {"model": str | None, "provider"?: str, "prompt_tokens": int,
+                         "completion_tokens": int, "prompt_cached_tokens": int,
+                         "speech_id"?, "request_id"?}
                          model = metric metadata model_name, else the configured model
 
+Funnel caveats (for KPI code)
+    - Steps can be skipped: out-of-order or multi-fact answers fill fields early,
+      so a call can go CONSENT, SAFETY, POLICY, NARRATIVE and never enter LOSS.
+    - Steps can be re-entered: a correction at CONFIRM can drop back to an
+      earlier step and then return to CONFIRM.
+    - So a step counts as reached when the call's furthest step index (Step order
+      CONSENT..CONFIRM, DONE) is >= that step; dedupe per call_id.
+    - Ignore DONE -> ESCALATED (a callback booked after submission).
+
 Milliseconds are rounded to 3 decimals. LiveKit's -1 ("no first token/byte") is
-omitted; an EOU delay of 0.0 (end of speech not detected) is kept as 0.0.
-Stored rows (SqliteClaimStore.list_events) are Event.to_dict() plus an "id",
-with data already masked by mask_pii.
+omitted. Stored rows (SqliteClaimStore.list_events) are Event.to_dict() plus an
+"id", with data already masked by mask_pii; SqliteEventSink writes from a
+background thread, so call flush() before reading.
 """
 
 from __future__ import annotations
@@ -65,7 +109,10 @@ from __future__ import annotations
 import json
 import logging
 import re
+import queue
 import secrets
+import threading
+import time
 from dataclasses import dataclass
 from dataclasses import field as dc_field
 from datetime import datetime, timezone
@@ -195,16 +242,117 @@ class MemorySink:
         self.events.append(event)
 
 
-class SqliteEventSink:
-    """Writes masked events to the store's `events` table."""
+_STOP = object()
 
-    def __init__(self, store: Any) -> None:
+
+class SqliteEventSink:
+    """Writes masked events to the store's `events` table from one background thread.
+
+    emit() never blocks the caller (the agent's event loop): it masks, then
+    put_nowait()s onto a bounded queue. When the queue is full the OLDEST pending
+    event is dropped and counted in `dropped`. The writer uses a short SQLite busy
+    timeout with a few retries; write failures are swallowed and counted in
+    `failed`. Readers (list_events) see only written events: call flush() first.
+    """
+
+    def __init__(self, store: Any, *, maxsize: int = 2000, busy_timeout_s: float = 1.0,
+                 retries: int = 2, retry_delay_s: float = 0.05, start: bool = True) -> None:
         self._store = store
+        self._q: queue.Queue = queue.Queue(maxsize=maxsize)
+        self._lock = threading.Lock()
+        self._busy_timeout_s = busy_timeout_s
+        self._retries = retries
+        self._retry_delay_s = retry_delay_s
+        self._dropped = 0
+        self._failed = 0
+        self._closed = False
+        self._thread: threading.Thread | None = None
+        if start:
+            self.start()
+
+    @property
+    def dropped(self) -> int:
+        return self._dropped
+
+    @property
+    def failed(self) -> int:
+        return self._failed
+
+    def start(self) -> None:
+        with self._lock:
+            if self._thread is None and not self._closed:
+                self._thread = threading.Thread(target=self._run, name="insurenow-event-writer", daemon=True)
+                self._thread.start()
 
     def emit(self, event: Event) -> None:
         d = event.to_dict()
         d["data"] = mask_pii(d["data"])
-        self._store.add_event(d)
+        with self._lock:
+            if self._closed:
+                self._dropped += 1
+                return
+            while True:
+                try:
+                    self._q.put_nowait(d)
+                    return
+                except queue.Full:
+                    try:
+                        self._q.get_nowait()
+                        self._q.task_done()
+                        self._dropped += 1
+                    except queue.Empty:
+                        pass
+
+    def _run(self) -> None:
+        while True:
+            item = self._q.get()
+            try:
+                if item is _STOP:
+                    return
+                self._write(item)
+            finally:
+                self._q.task_done()
+
+    def _write(self, item: dict) -> None:
+        for attempt in range(self._retries + 1):
+            try:
+                self._store.add_event(item, busy_timeout_s=self._busy_timeout_s)
+                return
+            except Exception as e:  # noqa: BLE001 - telemetry is best effort
+                if attempt == self._retries:
+                    self._failed += 1
+                    logger.warning("event write failed: %s", type(e).__name__)
+                    return
+                time.sleep(self._retry_delay_s)
+
+    def flush(self, timeout: float = 5.0) -> bool:
+        """Wait until every queued event is written (or dropped). True if drained."""
+        if self._thread is None:
+            return self._q.unfinished_tasks == 0
+        deadline = time.monotonic() + timeout
+        with self._q.all_tasks_done:
+            while self._q.unfinished_tasks:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._q.all_tasks_done.wait(remaining)
+        return True
+
+    def close(self, timeout: float = 5.0) -> bool:
+        """Drain, then stop the writer. Later emits are dropped (counted)."""
+        drained = self.flush(timeout)
+        with self._lock:
+            if self._closed:
+                return drained
+            self._closed = True
+            thread = self._thread
+        if thread is not None:
+            try:
+                self._q.put(_STOP, timeout=timeout)
+            except queue.Full:
+                return False
+            thread.join(timeout)
+        return drained
 
 
 def emit_json_log(event: Event) -> None:
@@ -228,6 +376,16 @@ class CompositeSink:
     def emit(self, event: Event) -> None:
         for sink in self._sinks:
             safe_emit(sink, event)
+
+    @property
+    def dropped(self) -> int:
+        return sum(int(getattr(s, "dropped", 0) or 0) for s in self._sinks)
+
+    def flush(self, timeout: float = 5.0) -> bool:
+        return all(s.flush(timeout) for s in self._sinks if hasattr(s, "flush"))
+
+    def close(self, timeout: float = 5.0) -> bool:
+        return all(s.close(timeout) for s in self._sinks if hasattr(s, "close"))
 
 
 def safe_emit(sink: EventSink, event: Event) -> None:
@@ -260,6 +418,12 @@ def _put(d: dict, key: str, value: Any) -> None:
         d[key] = value
 
 
+def _meta(data: dict, metric: Any) -> None:
+    meta = getattr(metric, "metadata", None)
+    _put(data, "model", getattr(meta, "model_name", None))
+    _put(data, "provider", getattr(meta, "model_provider", None))
+
+
 def events_from_metrics(call_id: str, metric: Any, clock: Clock = utcnow, *,
                         step: str | None = None, model: str | None = None) -> list[Event]:
     """Map one livekit-agents 1.8.11 metric object (EOUMetrics, LLMMetrics,
@@ -274,22 +438,26 @@ def events_from_metrics(call_id: str, metric: Any, clock: Clock = utcnow, *,
     elif kind == "llm_metrics":
         data = {"kind": "llm", **_ids(metric)}
         _put(data, "llm_ttft_ms", _ms(metric.ttft))
-        meta = getattr(metric, "metadata", None)
-        usage = {
-            "model": getattr(meta, "model_name", None) or model,
-            "prompt_tokens": metric.prompt_tokens,
-            "completion_tokens": metric.completion_tokens,
+        usage: dict = {}
+        _meta(usage, metric)
+        usage.setdefault("model", model)
+        usage.update(
+            prompt_tokens=metric.prompt_tokens,
+            completion_tokens=metric.completion_tokens,
+            prompt_cached_tokens=getattr(metric, "prompt_cached_tokens", 0),
             **_ids(metric),
-        }
+        )
         extra.append(Event(call_id, clock(), LLM_USAGE, step=step, data=usage))
     elif kind == "tts_metrics":
         data = {"kind": "tts", **_ids(metric)}
         _put(data, "tts_ttfb_ms", _ms(metric.ttfb))
         data["tts_chars"] = metric.characters_count
         data["tts_audio_s"] = metric.audio_duration
+        _meta(data, metric)
     elif kind == "stt_metrics":
         data = {"kind": "stt", **_ids(metric, speech=False)}
         data["stt_audio_s"] = metric.audio_duration
+        _meta(data, metric)
     else:
         return []
     return [Event(call_id, clock(), TURN_METRICS, step=step, data=data), *extra]
@@ -300,8 +468,11 @@ _MAX_PENDING = 64
 
 
 class MetricsMapper:
-    """events_from_metrics plus one "turn" summary per speech_id carrying
-    response_latency_ms once the first EOU, LLM and TTS values of that speech are in."""
+    """events_from_metrics, plus one "turn" summary per speech via finish_speech().
+
+    map() remembers the FIRST eou / llm / tts value per speech_id; finish_speech()
+    (called when the LiveKit SpeechHandle is done) emits the summary at most once.
+    """
 
     def __init__(self, call_id: str, clock: Clock = utcnow, model: str | None = None) -> None:
         self._call_id = call_id
@@ -312,36 +483,34 @@ class MetricsMapper:
 
     def map(self, metric: Any, step: str | None = None) -> list[Event]:
         events = events_from_metrics(self._call_id, metric, self._clock, step=step, model=self._model)
-        for ev in list(events):
-            summary = self._collect(ev)
-            if summary is not None:
-                events.append(Event(self._call_id, self._clock(), TURN_METRICS, step=step, data=summary))
+        for ev in events:
+            self._collect(ev)
         return events
 
-    def _collect(self, ev: Event) -> dict | None:
-        if ev.type != TURN_METRICS:
-            return None
+    def _collect(self, ev: Event) -> None:
         sid, key = ev.data.get("speech_id"), _TURN_PARTS.get(ev.data.get("kind"))
-        if not sid or key is None or key not in ev.data or sid in self._done:
-            return None
-        parts = self._pending.setdefault(sid, {})
-        parts.setdefault(key, ev.data[key])
-        if len(parts) < len(_TURN_PARTS):
-            self._trim()
-            return None
-        del self._pending[sid]
-        self._done[sid] = None
-        while len(self._done) > _MAX_PENDING:
-            self._done.pop(next(iter(self._done)))
-        return {
-            "kind": "turn",
-            "speech_id": sid,
-            "eou_delay_ms": parts["eou_delay_ms"],
-            "llm_ttft_ms": parts["llm_ttft_ms"],
-            "tts_ttfb_ms": parts["tts_ttfb_ms"],
-            "response_latency_ms": round(sum(parts[k] for k in _TURN_PARTS.values()), 3),
-        }
-
-    def _trim(self) -> None:
+        if ev.type != TURN_METRICS or not sid or key is None or key not in ev.data or sid in self._done:
+            return
+        self._pending.setdefault(sid, {}).setdefault(key, ev.data[key])
         while len(self._pending) > _MAX_PENDING:
             self._pending.pop(next(iter(self._pending)))
+
+    def finish_speech(self, speech_id: str | None, *, e2e_latency_s: float | None = None,
+                      interrupted: bool = False, spoke: bool | None = None,
+                      source: str | None = None, step: str | None = None) -> Event | None:
+        if not speech_id or speech_id in self._done:
+            return None
+        self._done[speech_id] = None
+        while len(self._done) > _MAX_PENDING:
+            self._done.pop(next(iter(self._done)))
+        parts = self._pending.pop(speech_id, {})
+        latency, latency_source = _ms(e2e_latency_s), "e2e"
+        if latency is None:
+            latency, latency_source = None, None
+            if all(k in parts for k in _TURN_PARTS.values()) and parts["eou_delay_ms"] > 0:
+                latency = round(sum(parts[k] for k in _TURN_PARTS.values()), 3)
+                latency_source = "components"
+        data = {"kind": "turn", "speech_id": speech_id, "source": source, "spoke": spoke,
+                "interrupted": bool(interrupted), **parts,
+                "response_latency_ms": latency, "latency_source": latency_source}
+        return Event(self._call_id, self._clock(), TURN_METRICS, step=step, data=data)

@@ -214,8 +214,9 @@ def test_request_callback_escalates_when_not_already(flow, store):
     flow.mark_consent_given()
     flow.request_callback("caller_busy", "tomorrow morning", "9876543210")
     assert flow.current_step() is Step.ESCALATED
-    assert flow.escalation_reason == "caller_busy"
-    assert store.list_callbacks()[0]["reason"] == "caller_busy"
+    # free-text reasons are normalised to the closed set (Task 9 PII ruling)
+    assert flow.escalation_reason == "other"
+    assert store.list_callbacks()[0]["reason"] == "other"
 
 
 def test_request_callback_keeps_existing_reason(flow, store):

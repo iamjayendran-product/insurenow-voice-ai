@@ -6,6 +6,7 @@ Before the first run, fetch the turn detector weights once:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import date
@@ -65,14 +66,17 @@ async def entrypoint(ctx: JobContext) -> None:
     seed_policies(store)
 
     # One call_id for the flow and every event of this call.
-    sink = CompositeSink(SqliteEventSink(store), JsonLogSink())
+    # SqliteEventSink writes from its own thread, so a locked DB never stalls audio.
+    event_writer = SqliteEventSink(store)
+    sink = CompositeSink(event_writer, JsonLogSink())
     flow = ClaimFlow(store, date.today(), sink=sink, call_id=new_call_id())
 
     # One callback: shutdown callbacks run concurrently, and call_ended must be
     # written before the store closes. end_call is idempotent (session "close"
-    # usually emits it first).
+    # usually emits it first); the writer drains in a thread, off the event loop.
     async def _shutdown() -> None:
         flow.end_call()
+        await asyncio.to_thread(event_writer.close, 5.0)
         store.close()
 
     ctx.add_shutdown_callback(_shutdown)
