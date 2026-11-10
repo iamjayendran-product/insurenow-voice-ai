@@ -14,7 +14,9 @@ from insurenow.config import Settings
 from insurenow.store import SqliteClaimStore, seed_policies
 
 WEB = Path(DEFAULT_STATIC_DIR)
-JS_FILES = ["app.js", "render.js", "mock.js", "admin.js", "config.js"]
+JS_FILES = ["app.js", "render.js", "mock.js", "admin.js", "config.js",
+            "dashboard.js", "dashboard-render.js", "dashboard-mock.js"]
+HTML_FILES = ["index.html", "admin.html", "dashboard.html"]
 SETTINGS = Settings("wss://lk.example.test", "devkey", "s" * 40)
 
 
@@ -29,6 +31,8 @@ def client():
     ("/", "text/html"), ("/index.html", "text/html"), ("/admin.html", "text/html"),
     ("/style.css", "text/css"), ("/app.js", "javascript"), ("/render.js", "javascript"),
     ("/mock.js", "javascript"), ("/admin.js", "javascript"), ("/config.js", "javascript"),
+    ("/dashboard.html", "text/html"), ("/dashboard.js", "javascript"), ("/dashboard-render.js", "javascript"),
+    ("/dashboard-mock.js", "javascript"), ("/dashboard.css", "text/css"),
 ])
 def test_assets_served(client, path, ctype):
     r = client.get(path)
@@ -43,7 +47,7 @@ def test_index_references_assets(client):
     assert re.search(r'<script[^>]+type="module"[^>]+src="/?app\.js"', html)
 
 
-@pytest.mark.parametrize("name", ["index.html", "admin.html"])
+@pytest.mark.parametrize("name", HTML_FILES)
 def test_no_inline_handlers_or_scripts(name):
     html = (WEB / name).read_text()
     assert not re.search(r"\son[a-z]+\s*=", html, re.I)
@@ -56,6 +60,10 @@ def test_js_has_no_innerhtml(name):
     src = (WEB / name).read_text()
     assert not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write", src)
     assert "localStorage" not in src
+
+
+def test_every_web_js_file_is_checked():
+    assert sorted(p.name for p in WEB.glob("*.js")) == sorted(JS_FILES)
 
 
 def test_cdn_version_pinned_in_single_place():
@@ -98,5 +106,47 @@ def test_emergency_banner_is_assertive():
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_js_logic_unit_tests():
     r = subprocess.run(["node", str(Path(__file__).parent / "web_logic.test.mjs")],
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("name", ["index.html", "admin.html"])
+def test_nav_links_to_dashboard(name):
+    html = (WEB / name).read_text()
+    assert '<a href="/dashboard.html">Dashboard</a>' in html
+    assert "coming soon" not in html.lower()
+
+
+def test_dashboard_page_references_and_nav(client):
+    html = client.get("/dashboard.html").text
+    assert re.search(r'<script[^>]+type="module"[^>]+src="dashboard\.js"', html)
+    assert 'href="style.css"' in html and 'href="dashboard.css"' in html
+    assert '<a href="/index.html">Call</a>' in html and '<a href="/admin.html">Admin</a>' in html
+    assert 'href="/dashboard.html" aria-current="page"' in html
+    # aria-live only on the status badge region
+    assert html.count("aria-live") == 1 and 'id="status-region"' in html.split("aria-live")[0][-200:]
+    for panel in ("kpis", "safety", "funnel", "latency", "quality", "escalations", "cost", "evals", "calls"):
+        assert f'id="{panel}"' in html
+    for opt in ("1h", "24h", "7d", "30d"):
+        assert f'value="{opt}"' in html
+    assert "<main" in html and "<header" in html and "<nav" in html
+
+
+def test_dashboard_mock_and_live_share_renderer():
+    js = (WEB / "dashboard.js").read_text()
+    assert 'import { renderDashboard } from "./dashboard-render.js"' in js
+    assert js.count("renderDashboard(") == 1  # one call site for both paths
+    assert "./dashboard-mock.js" in js and "mockBundle" in js
+    assert "setTimeout(loop" in js and "document.hidden" in js and "mine !== seq" in js
+    assert "console." not in js and "console." not in (WEB / "dashboard-render.js").read_text()
+    for path in ("/metrics/summary", "/metrics/funnel", "/metrics/latency", "/metrics/calls", "/evals/summary",
+                 "/metrics/calls/"):
+        assert path in js
+    assert "fetch" not in (WEB / "dashboard-mock.js").read_text()
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_dashboard_logic_unit_tests():
+    r = subprocess.run(["node", str(Path(__file__).parent / "dashboard_logic.test.mjs")],
                        capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stdout + r.stderr

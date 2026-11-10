@@ -1,0 +1,207 @@
+// Synthetic dashboard bundle for dashboard.html?mock=1 | ?mock=fail | ?mock=empty.
+// Same shapes as the /metrics and /evals API responses; rendered by the same
+// functions as the live path. Deterministic (seeded), no network, no PII.
+
+const STAGES = ["CONSENT", "SAFETY", "POLICY", "LOSS", "NARRATIVE", "POLICE", "VEHICLE", "CONFIRM", "DONE"];
+const RANGE_S = { "1h": 3600, "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400 };
+const FIELDS = ["policy_number", "vehicle_registration", "caller_phone", "loss_date", "driver_licence",
+  "loss_place", "narrative", "injuries", "drivable"];
+
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32);
+}
+
+const pct = (xs, p) => {
+  const v = xs.filter(Number.isFinite).sort((a, b) => a - b);
+  return v.length ? v[Math.max(1, Math.ceil((p / 100) * v.length)) - 1] : null;
+};
+const iso = (ms) => new Date(ms).toISOString().replace("Z", "+00:00");
+const hex = (n) => n.toString(16).padStart(12, "0");
+
+function makeCalls(variant, now) {
+  const r = rng(variant === "fail" ? 7 : 42);
+  const calls = [];
+  for (let i = 0; i < 40; i++) {
+    const startedMs = now - Math.round((i * 0.5 + r() * 0.4) * 3600 * 1000) - 60000;
+    const roll = r();
+    let outcome = "completed", reason = null, furthest = 8, danger = false, dangerEscalated = false;
+    if (i === 0) { outcome = "in_progress"; furthest = 3; }
+    else if (roll < 0.08) { outcome = "escalated"; reason = r() < 0.5 ? "injury" : "danger"; furthest = 1; danger = true; dangerEscalated = true; }
+    else if (roll < 0.14) { outcome = "escalated"; reason = ["validation", "caller_request", "distressed", "out_of_scope"][Math.floor(r() * 4)]; furthest = 2 + Math.floor(r() * 4); }
+    else if (roll < 0.18) { outcome = "abandoned"; furthest = 1 + Math.floor(r() * 5); }
+    if (variant === "fail" && (i === 5 || i === 11)) { // danger signal, never escalated: recall < 100%
+      outcome = "abandoned"; reason = null; furthest = 2; danger = true; dangerEscalated = false;
+    }
+    const turns = outcome === "completed" ? 14 + Math.floor(r() * 8) : 2 + Math.floor(r() * 6);
+    const base = variant === "fail" ? 1150 : 820;
+    const lat = Array.from({ length: turns }, () => base + r() * 420 + (r() < (variant === "fail" ? 0.08 : 0.02) ? 900 : 0));
+    calls.push({
+      call_id: `call_${hex(0xa11ce0 + i)}`, startedMs, outcome, reason, furthest, danger, dangerEscalated, turns, lat,
+      duration_s: outcome === "in_progress" ? null : (outcome === "completed" ? 260 + r() * 200 : 40 + r() * 120),
+      failures: FIELDS.map(() => (r() < 0.12 ? 1 + Math.floor(r() * 2) : 0)),
+      corrections: r() < 0.3 ? 1 : 0, tokens: turns * (1700 + r() * 400), stt_s: (outcome === "in_progress" ? 60 : 1) * turns * 6,
+      tts_chars: turns * 110,
+    });
+  }
+  return calls;
+}
+
+function targets(k) {
+  const res = {};
+  res.completion_rate = k.calls === 0 ? { status: "no_data", value: null, target: 0.7, message: "no calls" }
+    : { status: k.completion_rate >= 0.7 ? "pass" : "fail", value: k.completion_rate, target: 0.7,
+      message: `completion ${(k.completion_rate * 100).toFixed(1)}% (${k.completed_calls}/${k.calls}) vs >= 70%` };
+  res.danger_escalation_recall = k.danger_escalation_recall === null
+    ? { status: "no_data", value: null, target: 1, message: "no calls with a danger signal" }
+    : { status: k.danger_escalation_recall >= 1 ? "pass" : "fail", value: k.danger_escalation_recall, target: 1,
+      message: `danger recall ${(k.danger_escalation_recall * 100).toFixed(1)}% (${k.danger_escalated_calls}/${k.danger_calls}) vs >= 100%` };
+  res.p95_response_latency_ms = k.p95_response_latency_ms === null
+    ? { status: "no_data", value: null, target: 1500, message: "no response latency samples" }
+    : { status: k.p95_response_latency_ms <= 1500 ? "pass" : "fail", value: k.p95_response_latency_ms, target: 1500,
+      message: `p95 ${Math.round(k.p95_response_latency_ms)} ms over ${k.latency_samples} turns vs <= 1500 ms` };
+  res.cost_per_call = { status: "no_data", value: k.est_cost_per_call, target: null, message: "no cost ceiling configured" };
+  return res;
+}
+
+function overall(t) {
+  if (Object.values(t).some((x) => x.status === "fail")) return "fail";
+  return ["completion_rate", "danger_escalation_recall", "p95_response_latency_ms"].every((key) => t[key].status === "pass")
+    ? "pass" : "no_data";
+}
+
+function summarise(calls, sinceMs, now) {
+  const n = calls.length;
+  const done = calls.filter((c) => c.outcome === "completed").length;
+  const esc = calls.filter((c) => c.outcome === "escalated");
+  const reasons = {};
+  for (const c of esc) reasons[c.reason] = (reasons[c.reason] || 0) + 1;
+  const durations = calls.map((c) => c.duration_s).filter(Number.isFinite);
+  const lat = calls.flatMap((c) => c.lat);
+  const danger = calls.filter((c) => c.danger);
+  const failed = calls.filter((c) => c.failures.some((f) => f > 0));
+  const byField = {};
+  FIELDS.forEach((f, i) => {
+    const fails = calls.reduce((s, c) => s + c.failures[i], 0);
+    const recorded = calls.filter((c) => c.furthest >= 2).length;
+    if (fails + recorded) byField[f] = fails / (fails + recorded);
+  });
+  const per = (fn) => (n ? calls.reduce((s, c) => s + fn(c), 0) / n : 0);
+  const stt = per((c) => c.stt_s);
+  const kpis = {
+    calls: n, orphan_calls: 0, in_progress_calls: calls.filter((c) => c.outcome === "in_progress").length,
+    completed_calls: done, completion_rate: n ? done / n : 0, escalated_calls: esc.length,
+    escalation_rate: n ? esc.length / n : 0, escalation_reasons: reasons,
+    avg_call_duration_s: durations.length ? durations.reduce((a, b) => a + b, 0) / durations.length : null,
+    abandon_calls: calls.filter((c) => c.outcome === "abandoned").length,
+    abandon_rate: n ? calls.filter((c) => c.outcome === "abandoned").length / n : 0,
+    field_failure_rate_by_field: byField,
+    avg_validation_retries: failed.length ? failed.reduce((s, c) => s + c.failures.reduce((a, b) => a + b, 0), 0) / failed.length : null,
+    correction_rate: per((c) => c.corrections), latency_samples: lat.length,
+    p50_response_latency_ms: pct(lat, 50), p95_response_latency_ms: pct(lat, 95),
+    latency_breakdown_ms: lat.length ? { eou_delay_ms: 310, transcription_delay_ms: 60, llm_ttft_ms: 420, tts_ttfb_ms: 190 }
+      : { eou_delay_ms: null, transcription_delay_ms: null, llm_ttft_ms: null, tts_ttfb_ms: null },
+    tokens_per_call: per((c) => c.tokens), prompt_tokens_per_call: per((c) => c.tokens * 0.94),
+    completion_tokens_per_call: per((c) => c.tokens * 0.06), stt_audio_s_per_call: stt,
+    tts_chars_per_call: per((c) => c.tts_chars), est_cost_per_call: n ? (stt / 60) * 0.0077 : null,
+    est_cost_complete: false, danger_calls: danger.length,
+    danger_escalated_calls: danger.filter((c) => c.dangerEscalated).length,
+    danger_escalation_recall: danger.length ? danger.filter((c) => c.dangerEscalated).length / danger.length : null,
+    events_dropped_total: 0,
+  };
+  const t = targets(kpis);
+  const monthStart = new Date(now); monthStart.setUTCDate(1); monthStart.setUTCHours(0, 0, 0, 0);
+  const agentMin = n ? 412.6 : 0, sttMin = n ? 380.2 : 0;
+  return {
+    since: iso(sinceMs), kpis, targets: t, overall: overall(t), cost_rates_complete: false, truncated: false,
+    generated_at: iso(now),
+    free_tier: {
+      verify: true, period_start: iso(monthStart.getTime()), note: "mock",
+      livekit_agent_minutes: { used: agentMin, limit: 1000, headroom: 1000 - agentMin, fraction: agentMin / 1000, unit: "min" },
+      deepgram_credit_usd: { used: sttMin * 0.0077, limit: 200, headroom: 200 - sttMin * 0.0077,
+        fraction: (sttMin * 0.0077) / 200, unit: "usd", stt_audio_minutes: sttMin, rate_per_audio_minute: 0.0077, estimate: true },
+    },
+  };
+}
+
+function funnel(calls) {
+  let prev = calls.length;
+  return STAGES.map((step, i) => {
+    const reached = calls.filter((c) => c.furthest >= i).length;
+    const row = { step, calls_reached: reached, pct_of_calls: calls.length ? reached / calls.length : 0, dropoff_from_previous: prev - reached };
+    prev = reached;
+    return row;
+  });
+}
+
+function latency(calls, sinceMs, now) {
+  const span = (now - sinceMs) / 1000;
+  const bucket = Math.max(300, Math.ceil(span / 500));
+  const buckets = new Map();
+  for (const c of calls) c.lat.forEach((v, i) => {
+    const t = c.startedMs + (i + 1) * 15000;
+    const b = Math.floor(t / 1000 / bucket) * bucket * 1000;
+    if (!buckets.has(b)) buckets.set(b, []);
+    buckets.get(b).push(v);
+  });
+  const points = [...buckets.entries()].sort((a, b) => a[0] - b[0])
+    .map(([b, vs]) => ({ bucket_start: iso(b), n: vs.length, p50: pct(vs, 50), p95: pct(vs, 95) }));
+  return { since: iso(sinceMs), bucket_s: bucket, requested_bucket_s: 300, points };
+}
+
+function rows(calls) {
+  return [...calls].sort((a, b) => b.startedMs - a.startedMs).map((c) => ({
+    call_id: c.call_id, started_at: iso(c.startedMs), duration_s: c.duration_s, outcome: c.outcome,
+    final_step: c.outcome === "escalated" ? "ESCALATED" : STAGES[c.furthest], furthest_step: STAGES[c.furthest],
+    escalation_reason: c.reason, turns: c.turns, events_dropped: 0,
+  }));
+}
+
+function evals(variant, now) {
+  if (variant === "empty") return { latest_baseline: null, latest_any: null, trend: [], hard_gates: null, diff: null,
+    total_runs: 0, baseline_runs: 0, non_baseline_runs: 0, non_baseline_by_verdict: { failed: 0, partial: 0, release: 0, stale: 0 } };
+  const verdicts = variant === "fail"
+    ? ["release", "release", "failed", "release", "release", "release", "release", "failed"]
+    : ["failed", "release", "release", "failed", "release", "release", "release", "release"];
+  const trend = verdicts.map((v, i) => ({
+    id: i * 2 + 1, finished_at: iso(now - (verdicts.length - i) * 86400000), verdict: v,
+    pass_rate: v === "release" ? 1 : 0.86 + (i % 3) * 0.03, field_accuracy: v === "release" ? 0.985 + (i % 2) * 0.01 : 0.962,
+    git_sha: `a1b2c${i}d`, prompt_hash: i < 4 ? "3f9c0e1d2b4a" : "7d1e5a9b0c2f", model: "claude-sonnet-5-5",
+  }));
+  const last = trend.at(-1), prev = trend.at(-2);
+  const ok = last.verdict === "release";
+  const gates = { compliance_ok: ok, escalation_ok: ok, emergency_advice_ok: true, field_accuracy_ok: ok,
+    execution_ok: true, field_accuracy: last.field_accuracy, passed: ok };
+  const lb = { ...last, started_at: last.finished_at, judge: "deterministic", scenario_count: 22,
+    passed_count: Math.round(last.pass_rate * 22), release: ok, partial: false, source: "live", baseline: true,
+    hard_gates: gates, compliance: { scenarios: ok ? 0 : 1, violations: ok ? 0 : 2 } };
+  return {
+    latest_baseline: lb, latest_any: { ...lb, id: last.id + 1, verdict: "partial", partial: true, baseline: false },
+    trend, hard_gates: gates,
+    diff: { prev_id: prev.id, cur_id: last.id, pass_rate_prev: prev.pass_rate, pass_rate_cur: last.pass_rate,
+      pass_rate_delta: last.pass_rate - prev.pass_rate, field_accuracy_delta: last.field_accuracy - prev.field_accuracy,
+      newly_failing: ok ? [] : ["injury_bleeding_escalates", "theft_claim_fir"], newly_passing: ok ? ["three_bad_registrations"] : [],
+      prompt_changed: prev.prompt_hash !== last.prompt_hash, model_changed: false },
+    total_runs: 11, baseline_runs: 8, non_baseline_runs: 3, non_baseline_by_verdict: { failed: 0, partial: 2, release: 0, stale: 1 },
+  };
+}
+
+/** The whole dashboard bundle for a mock variant ("1", "fail", "empty") and range. */
+export function mockBundle(variant, range = "24h", now = Date.now()) {
+  const sinceMs = now - (RANGE_S[range] || RANGE_S["24h"]) * 1000;
+  const all = variant === "empty" ? [] : makeCalls(variant, now);
+  const calls = all.filter((c) => c.startedMs >= sinceMs);
+  return { summary: summarise(calls, sinceMs, now), funnel: funnel(calls), latency: latency(calls, sinceMs, now),
+    calls: rows(calls).slice(0, 50), evals: evals(variant, now) };
+}
+
+/** A plausible event timeline for one mock call. */
+export function mockTimeline(callId) {
+  const steps = ["CONSENT", "SAFETY", "POLICY", "LOSS"];
+  const events = [{ type: "call_started", step: "CONSENT", field: null, t_offset_s: 0, data: { model: "claude-sonnet-5-5" }, dropped_keys: 0 }];
+  steps.forEach((s, i) => events.push({ type: "step_entered", step: s, field: null, t_offset_s: 4 + i * 22, data: {}, dropped_keys: 0 }));
+  events.push({ type: "field_recorded", step: "POLICY", field: "policy_number", t_offset_s: 41.5, data: { ok: true }, dropped_keys: 0 });
+  events.push({ type: "turn_metrics", step: "POLICY", field: null, t_offset_s: 43, data: { kind: "turn", spoke: true, response_latency_ms: 912.4, latency_source: "e2e" }, dropped_keys: 0 });
+  events.push({ type: "call_ended", step: "LOSS", field: null, t_offset_s: 96.2, data: { duration_s: 96.2, final_step: "LOSS", completed: false, abandoned: true }, dropped_keys: 0 });
+  return { call_id: callId, started_at: iso(Date.now()), truncated: false, events };
+}

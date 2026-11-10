@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Insure Now - Monitoring dashboard</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="dashboard.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site">
+    <div class="brand"><h1>Insure Now</h1><p class="sub">Arun monitoring dashboard</p></div>
+    <nav aria-label="Pages">
+      <a href="/index.html">Call</a>
+      <a href="/admin.html">Admin</a>
+      <a href="/dashboard.html" aria-current="page">Dashboard</a>
+    </nav>
+  </header>
+  <main id="main" class="dash">
+    <div class="toolbar" role="group" aria-label="Dashboard controls">
+      <label for="range">Time range</label>
+      <select id="range">
+        <option value="1h">Last hour</option>
+        <option value="24h" selected>Last 24 hours</option>
+        <option value="7d">Last 7 days</option>
+        <option value="30d">Last 30 days</option>
+      </select>
+      <button id="refresh" type="button">Refresh</button>
+      <span id="updated" class="hint">Not loaded yet</span>
+      <span id="mock-note" class="mock" hidden>Mock mode: synthetic data, no server calls</span>
+    </div>
+
+    <section id="status-region" class="status-region" aria-labelledby="status-h" aria-live="polite">
+      <h2 id="status-h" class="sr-only">Overall status</h2>
+      <div id="overall"></div>
+      <p id="error" class="error" hidden></p>
+    </section>
+
+    <section class="panel" aria-labelledby="kpi-h">
+      <h2 id="kpi-h">Key metrics</h2>
+      <div id="kpis" class="tiles"></div>
+    </section>
+
+    <section class="panel" aria-labelledby="safety-h">
+      <h2 id="safety-h">Safety and compliance</h2>
+      <div id="safety"></div>
+    </section>
+
+    <div class="grid2">
+      <section class="panel" aria-labelledby="funnel-h">
+        <h2 id="funnel-h">Funnel</h2>
+        <p class="hint">Calls reaching each step, with drop-off from the previous step.</p>
+        <div id="funnel"></div>
+      </section>
+      <section class="panel" aria-labelledby="latency-h">
+        <h2 id="latency-h">Latency</h2>
+        <div id="latency"></div>
+      </section>
+    </div>
+
+    <div class="grid2">
+      <section class="panel" aria-labelledby="quality-h">
+        <h2 id="quality-h">Data quality</h2>
+        <div id="quality"></div>
+      </section>
+      <section class="panel" aria-labelledby="esc-h">
+        <h2 id="esc-h">Escalations</h2>
+        <div id="escalations"></div>
+      </section>
+    </div>
+
+    <section class="panel" aria-labelledby="cost-h">
+      <h2 id="cost-h">Cost and free tier</h2>
+      <div id="cost"></div>
+    </section>
+
+    <section class="panel" aria-labelledby="evals-h">
+      <h2 id="evals-h">Eval trend</h2>
+      <div id="evals"></div>
+    </section>
+
+    <section class="panel" aria-labelledby="calls-h">
+      <h2 id="calls-h">Recent calls</h2>
+      <div id="calls"></div>
+    </section>
+  </main>
+  <script type="module" src="dashboard.js"></script>
+</body>
+</html>

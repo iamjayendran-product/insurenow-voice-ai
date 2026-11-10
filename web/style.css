@@ -28,7 +28,6 @@ h2 { font-size: 1.05rem; margin-bottom: .6rem; }
 .site nav { display: flex; gap: 1rem; align-items: center; }
 .site nav a { color: var(--accent); text-decoration: none; font-weight: 600; padding: .25rem .1rem; }
 .site nav a[aria-current="page"] { border-bottom: 2px solid var(--accent); }
-.soon { color: var(--muted); font-size: .85rem; }
 
 main { max-width: 1200px; margin: 0 auto; padding: 1.25rem; }
 .controls { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; margin-bottom: 1rem; }

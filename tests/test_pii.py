@@ -52,3 +52,11 @@ def test_nested_and_non_mutating():
     assert out["rows"][1] == "plain"
     assert out["driver_licence"] is None
     assert out["reference"] == "CLM-1"
+
+
+def test_looks_like_pii():
+    from insurenow.pii import looks_like_pii
+    for raw in ("IN-AUTO-1001", "9876543210", "+91 98765 43210", "MH1220110012345", "MH12AB1234", "mh 12 ab 1234"):
+        assert looks_like_pii(raw), raw
+    for ok in ("claude-haiku-5-5", "abc1def", "3f9c0e1d2b4a", "gpt-4o-2024-08-06", "happy_path", None, 12):
+        assert not looks_like_pii(ok), ok
