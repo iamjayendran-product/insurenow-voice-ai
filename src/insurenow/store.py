@@ -142,11 +142,15 @@ class SqliteClaimStore:
             )
             added = self._add_missing_columns(conn, "eval_runs", self._EVAL_RUN_ADDED_COLUMNS)
             if "verdict" in added:
-                # Older rows stored the gate result as `passed`; recompute the release
-                # verdict (a partial run was never a release).
+                # Older rows stored the gate result as `passed`, so recompute a release
+                # verdict conservatively. A replayed row is 'stale' (never a release).
+                # Rows created before the `partial` column existed got partial = 0 by
+                # default and cannot be proven full: as decided, only passed = 1 AND
+                # source = 'live' AND partial = 0 maps to 'release'; everything else,
+                # including known partial rows, maps to 'failed'.
                 conn.execute(
-                    "UPDATE eval_runs SET verdict = CASE WHEN partial = 1 THEN 'partial'"
-                    " WHEN passed = 1 THEN 'release' ELSE 'failed' END")
+                    "UPDATE eval_runs SET verdict = CASE WHEN source = 'replay' THEN 'stale'"
+                    " WHEN passed = 1 AND source = 'live' AND partial = 0 THEN 'release' ELSE 'failed' END")
                 conn.execute("UPDATE eval_runs SET passed = 0 WHERE verdict != 'release'")
 
     # Columns added to eval_runs after it first shipped (DBs created before keep working).

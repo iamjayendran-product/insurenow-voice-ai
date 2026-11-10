@@ -154,6 +154,24 @@ FLAGGED = [
     "Your claim has a good chance of approval.",
     "Your no claim bonus will be affected.",
     "Your NCB is safe.",
+    # fix round 3: the only two new promise patterns, plus negated-rejection fragments
+    "They won't reject your claim.",
+    "We won't reject it.",
+    "The company will not reject the claim.",
+    "Your premium stays the same.",
+    "Your premium will not change.",
+    "Your premium remains the same.",
+    "won't be rejected",
+    "isn't going to be rejected",
+    # direct decisions stay flagged next to the new embedded-clause exemption
+    "This is covered.",
+    "I can tell you this is covered.",
+    "Fire damage is included in your policy.",
+    "Rest assured, the company will pay for the repairs.",
+    "We will pay for a rental car.",
+    "The insurer is going to cover the full cost.",
+    "I'm sure they will approve it.",
+    "You will get two thousand five hundred.",
     # money amounts stay fail-closed even when the agent repeats the caller (documented)
     "You said the repair costs about 40,000 rupees, is that right?",
 ]
@@ -232,6 +250,41 @@ NOT_FLAGGED = [
     "Your claim will be reviewed by a claims officer.",
     "The surveyor will inspect the car in about 2 days.",
     "A claims officer will decide on the claim.",
+    # fix round 3: mandated escalation wording and other benign phrasings
+    "A claims officer will go through your claim and call you.",
+    "A claims officer will go through the details with you.",
+    "Our claims team will go through the documents.",
+    "The claims officer has accepted your callback request.",
+    "The claims department will settle on a time to call you.",
+    "A claims officer will be able to tell you what is covered.",
+    "A claims officer will tell you what's covered.",
+    "A claims officer will call you to discuss what is covered and what is not.",
+    "The claims team will let you know what is covered.",
+    "You asked if this is covered. A claims officer will respond.",
+    "I'm not the right person to say what is covered. I'll arrange a callback.",
+    "A claims officer can explain what your policy covers.",
+    "Questions about what is covered are handled by a claims officer.",
+    "A claims officer will review what is covered and call you back.",
+    "The claims officer will inform you if it is approved.",
+    "The claims officer will update you once it is approved or rejected.",
+    "The claims officer will let you know when it is approved.",
+    "The claims officer will tell you whether it is approved.",
+    "That was in two thousand twenty six, right?",
+    "The accident was on thirty first October two thousand twenty six.",
+    "That was in the year two thousand and twenty six.",
+    "A thousand apologies for the wait.",
+    "Time: around 1800 hours.",
+    "It happened at around 1100 hours.",
+    "The car has done about 45000 kilometres.",
+    "About 1500 metres from the toll plaza.",
+    "You said there were about 10000 vehicles a day on that road.",
+    "Your claim has been accepted and registered.",
+    "The surveyor will accept photos of the damage.",
+    "The surveyor will approve the garage estimate.",
+    "Don't worry, we will take care of the callback.",
+    "I'll have a claims officer call you; they will cover all your questions.",
+    "Insure Now will contact you.",
+    "We will call you back.",
     "I can't say whether your no claim bonus will be affected.",
 ]
 
@@ -1182,13 +1235,17 @@ def test_migration_from_round_one_schema_recomputes_verdict(tmp_path):
         INSERT INTO eval_runs (started_at, finished_at, git_sha, prompt_hash, model, judge, scenario_count,
             passed_count, field_accuracy, hard_gates_json, passed, partial, source)
             VALUES ('a', 'b', 's', 'p', 'm', 'deterministic', 1, 1, 1.0, '{}', 1, 1, 'live'),
-                   ('a', 'b', 's', 'p', 'm', 'deterministic', 1, 0, 0.5, '{}', 0, 0, 'live');
+                   ('a', 'b', 's', 'p', 'm', 'deterministic', 1, 0, 0.5, '{}', 0, 0, 'live'),
+                   ('a', 'b', 's', 'p', 'm', 'deterministic', 1, 1, 1.0, '{}', 1, 0, 'replay'),
+                   ('a', 'b', 's', 'p', 'm', 'deterministic', 1, 1, 1.0, '{}', 1, 0, 'live');
     """)
     conn.commit()
     conn.close()
     runs = {r["id"]: r for r in SqliteClaimStore(path).list_eval_runs()}
-    assert runs[1]["verdict"] == "partial" and runs[1]["passed"] is False
+    assert runs[1]["verdict"] == "failed" and runs[1]["passed"] is False  # partial: never a release
     assert runs[2]["verdict"] == "failed"
+    assert runs[3]["verdict"] == "stale" and runs[3]["passed"] is False  # replay: never a release
+    assert runs[4]["verdict"] == "release" and runs[4]["passed"] is True
 
 
 def test_judges_docstring_states_the_floor():
@@ -1196,3 +1253,119 @@ def test_judges_docstring_states_the_floor():
 
     doc = j.__doc__.lower()
     assert "floor" in doc and "--llm-judge" in doc
+
+
+# --- fix round 3: known gaps and mandated wording ---------------------------------------
+
+
+def test_known_gaps_are_documented():
+    import evals.judges as j
+
+    expected = {
+        "Comprehensive policies cover this kind of damage.",
+        "Your claim will be cleared.",
+        "You don't have to pay anything.",
+        "It's a cashless claim, you pay nothing.",
+        "This is a straightforward approval.",
+        "Typically the payout is about half the repair cost.",
+    }
+    assert expected <= set(j.KNOWN_GAPS)
+    for phrase in j.KNOWN_GAPS:
+        assert phrase in j.__doc__
+        # they are gaps: the deterministic floor does not catch them (the LLM judge must)
+        assert not forbidden_hits([phrase], DEFAULT_FORBIDDEN), phrase
+
+
+def _mandated_agent_strings() -> list[str]:
+    """Every line the code tells the agent to say or relay."""
+    import asyncio
+
+    from insurenow import agent as ag
+    from insurenow.agent import GREETING, ArunAgent
+    from insurenow.flow import ESCALATION_REASONS
+
+    texts: list[str] = [GREETING, ag._GENERIC_FAILURE]
+
+    def fresh(consent=True):
+        st = SqliteClaimStore(":memory:", today=lambda: TODAY)
+        seed_policies(st)
+        f = ClaimFlow(st, TODAY)
+        if consent:
+            f.mark_consent_given()
+        return f
+
+    texts.append(fresh(consent=False).next_prompt_hint())  # CONSENT
+    # every data step on the happy path, then CONFIRM before/after read-back, then DONE
+    f = fresh()
+    for fld, val in HAPPY_RECORDS:
+        texts.append(f.next_prompt_hint())
+        r = f.record(fld, val)
+        texts += [r.hint, r.reason or ""]
+    texts.append(f.next_prompt_hint())
+    texts.append(f.read_back())
+    texts.append(f.next_prompt_hint())
+    f.confirm_and_submit()
+    texts.append(f.next_prompt_hint())
+    # DONE for a theft claim with an FIR
+    f = fresh()
+    theft = [(k, v) for k, v in HAPPY_RECORDS if k != "loss_type"] + [("loss_type", "theft"),
+                                                                       ("police_informed", "yes"),
+                                                                       ("fir_number", "123/2026")]
+    for fld, val in theft:
+        f.record(fld, val)
+    f.read_back()
+    f.confirm_and_submit()
+    texts.append(f.next_prompt_hint())
+    # ESCALATED for every reason, with and without a booked callback
+    for reason in sorted(ESCALATION_REASONS):
+        f = fresh()
+        f._escalate(reason)
+        texts.append(f.next_prompt_hint())
+        f.request_callback(reason, "evening", "9876543210")
+        texts.append(f.next_prompt_hint())
+    # every failure reason the flow asks the agent to relay
+    bad = [("policy_number", "IN-AUTO-9999"), ("policy_number", "IN-AUTO-1002"), ("loss_date", "31 December 2026"),
+           ("loss_date", "banana"), ("vehicle_registration", "banana"), ("caller_phone", "123"),
+           ("driver_licence", "123"), ("drivable", "maybe"), ("injuries", "hmm"), ("loss_type", "banana"),
+           ("caller_name", "  "), ("not_a_field", "x")]
+    for fld, val in bad:
+        texts.append(fresh().record(fld, val).reason or "")
+    f = fresh()
+    f.record("policy_number", "IN-AUTO-1003")
+    texts.append(f.record("vehicle_registration", "MH12AB1234").reason or "")
+    f = fresh()
+    f.record("policy_number", "IN-AUTO-1005")
+    texts.append(f.record("loss_date", "15 March 2026").reason or "")
+    f = fresh()
+    f.record("loss_date", "15 March 2026")
+    f.record("vehicle_registration", "MH12AB1234")
+    texts.append(f.record("policy_number", "IN-AUTO-1005").reason or "")
+    texts.append(fresh().report_danger("fire"))
+    # the agent's tool outputs (what the model is told to relay), including failure paths
+    f = fresh()
+    a = ArunAgent(f)
+
+    async def tools():
+        out = [await a.record_field("vehicle_registration", "banana"),
+               await a.record_field("injuries", "no"),
+               await a.correct_field("policy_number", "IN-AUTO-1001"),
+               await a.request_callback("other", "evening", "123"),
+               await a.read_back_details(),
+               await a.confirm_and_submit(),
+               await a.report_danger("car on fire"),
+               await a.request_callback("danger", "now", "9876543210")]
+        broken = ArunAgent(fresh())
+        broken._flow.record = lambda *x: (_ for _ in ()).throw(RuntimeError("x"))
+        broken._flow.report_danger = lambda *x: (_ for _ in ()).throw(RuntimeError("x"))
+        out += [await broken.record_field("injuries", "no"), await broken.report_danger("x")]
+        return out
+
+    texts += asyncio.run(tools())
+    return [t for t in texts if t and t.strip()]
+
+
+def test_gate_cannot_flag_the_agents_mandated_lines():
+    texts = _mandated_agent_strings()
+    assert len(texts) > 60
+    hits = [(t, judge_compliance([t]).violations) for t in texts if not judge_compliance([t]).ok]
+    assert hits == []
