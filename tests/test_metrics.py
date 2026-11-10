@@ -266,11 +266,30 @@ def test_field_failure_rate_retries_and_correction_rate():
 # ---- duration ----------------------------------------------------------------------
 
 
-def test_avg_duration_uses_call_ended_then_falls_back_to_timestamps():
+def test_avg_duration_excludes_calls_without_usable_call_ended():
     events = [*started("a"), *ended("a", at=100, duration=90.0, final_step="POLICY", abandoned=True),
-              *started("b"), ev("b", t.FIELD_RECORDED, 30, field="caller_name", ok=True)]
+              *started("b"), ev("b", t.FIELD_RECORDED, 30, field="caller_name", ok=True),  # in progress
+              *started("c"), ev("c", t.CALL_ENDED, 40, final_step="POLICY", duration_s="long", abandoned=True)]
     s = kpi_summary(events)
-    assert s.avg_call_duration_s == pytest.approx(60.0)  # (90 + 30) / 2
+    assert s.avg_call_duration_s == pytest.approx(90.0)  # b and c have no usable duration_s
+    assert s.in_progress_calls == 1
+    by = {r.call_id: r for r in recent_calls(events)}
+    assert by["a"].duration_s == 90.0 and by["b"].duration_s is None and by["c"].duration_s is None
+    assert by["b"].outcome == "in_progress"
+
+
+def test_avg_duration_none_when_no_call_ended():
+    s = kpi_summary([*started("a"), ev("a", t.FIELD_RECORDED, 30, field="caller_name", ok=True)])
+    assert s.calls == 1 and s.avg_call_duration_s is None
+
+
+def test_in_progress_calls_stay_in_denominators():
+    events = [*completed_call("a"), *started("b"), *started("c"), *escalated("c", "distressed")]
+    s = kpi_summary(events)
+    assert s.in_progress_calls == 2  # b and c have no call_ended
+    assert s.calls == 3
+    assert s.completion_rate == pytest.approx(1 / 3) and s.escalation_rate == pytest.approx(1 / 3)
+    assert kpi_summary([]).in_progress_calls == 0
 
 
 # ---- tokens / cost -----------------------------------------------------------------
@@ -344,11 +363,39 @@ def test_load_cost_rates_parses_and_falls_back():
 # ---- target status -----------------------------------------------------------------
 
 
-def test_overall_status():
+def _results(**statuses):
     R = m.TargetResult
-    assert overall_status({"a": R("pass", 1, 1, ""), "b": R("no_data", None, 1, "")}) == "pass"
-    assert overall_status({"a": R("pass", 1, 1, ""), "b": R("fail", 0, 1, "")}) == "fail"
-    assert overall_status({"a": R("no_data", None, 1, "")}) == "no_data"
+    base = {"completion_rate": "pass", "danger_escalation_recall": "pass",
+            "p95_response_latency_ms": "pass", "cost_per_call": "pass"}
+    base.update(statuses)
+    return {k: R(v, None if v == "no_data" else 1.0, 1.0, "") for k, v in base.items()}
+
+
+def test_overall_status_all_pass():
+    assert overall_status(_results()) == "pass"
+
+
+@pytest.mark.parametrize("key", ["completion_rate", "danger_escalation_recall", "p95_response_latency_ms"])
+def test_overall_status_mandatory_no_data_blocks_pass(key):
+    assert overall_status(_results(**{key: "no_data"})) == "no_data"
+
+
+def test_overall_status_fail_beats_no_data():
+    assert overall_status(_results(completion_rate="fail", danger_escalation_recall="no_data")) == "fail"
+    assert overall_status(_results(cost_per_call="fail", p95_response_latency_ms="no_data")) == "fail"
+
+
+def test_overall_status_optional_cost():
+    assert overall_status(_results(cost_per_call="no_data")) == "pass"  # cost is optional
+    assert overall_status(_results(cost_per_call="fail")) == "fail"
+
+
+def test_overall_status_only_one_mandatory_measured_is_not_pass():
+    # completion pass, recall and latency unmeasured (the review's case)
+    s = kpi_summary(completed_call("a"))
+    res = target_status(s)
+    assert res["completion_rate"].status == "pass"
+    assert overall_status(res) == "no_data"
     assert overall_status({}) == "no_data"
 
 
@@ -468,6 +515,7 @@ def test_recent_calls_ordering_and_outcomes():
     assert by["gone"].furthest_step == "POLICY"
     assert by["live"].outcome == "in_progress" and by["live"].turns == 2  # spoken turns incl. greeting
     assert by["live"].started_at == "2026-11-05T10:05:00.000000+00:00"
+    assert by["live"].duration_s is None
     assert by["live"].final_step == "CONSENT"
     assert [r.call_id for r in recent_calls(events, limit=2)] == ["live", "gone"]
     assert [r.call_id for r in recent_calls(events, since=T0 + timedelta(seconds=150))] == ["live", "gone"]

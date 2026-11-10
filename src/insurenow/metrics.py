@@ -26,10 +26,12 @@ Definitions (as shipped)
                     completed and not escalated. Calls with no call_ended are in
                     progress, never abandoned.
     rates           completion/escalation/abandon = count / calls; 0.0 when calls == 0.
-    avg_call_duration_s  mean over calls of call_ended.duration_s, falling back to
-                    (last event ts - call_started ts) when the call has no usable
-                    call_ended (so in-progress calls count with their age so far).
-                    None when there are no calls.
+    avg_call_duration_s  mean of call_ended.duration_s over the calls that have a
+                    usable one (a finite number >= 0). Calls without it (in progress,
+                    or a malformed call_ended) are excluded, since without a clock
+                    their length is unknown. None when no call qualifies.
+    in_progress_calls  calls with no call_ended event. They stay in the denominators
+                    of every per-call rate (completion, escalation, abandon, ...).
     field_failure_rate_by_field  per ClaimDraft field name: validation_failed /
                     (validation_failed + field_recorded) for that field. Events with
                     field None (unknown_field, non-field corrections) are excluded.
@@ -58,6 +60,7 @@ Definitions (as shipped)
                       + cached/1e6 * llm_cached_input_per_mtok
                       + completion/1e6 * llm_output_per_mtok
                       + duration_s/60 * livekit_per_agent_minute
+                    (duration_s is 0 for a call without a usable call_ended)
                     (prompt_tokens is taken to INCLUDE prompt_cached_tokens). None
                     when no call has any llm_usage / stt / tts usage. It is an
                     ESTIMATE. est_cost_complete is False whenever both LLM input and
@@ -162,6 +165,7 @@ class TargetResult:
 class KpiSummary:
     calls: int
     orphan_calls: int
+    in_progress_calls: int
     completed_calls: int
     completion_rate: float
     escalated_calls: int
@@ -349,12 +353,13 @@ class _Call:
         return not self.completed and not self.escalated
 
     @property
-    def duration_s(self) -> float:
+    def duration_s(self) -> float | None:
+        """call_ended.duration_s, or None when there is no usable one."""
         for end in self.of(tm.CALL_ENDED):
             d = _num(end.data.get("duration_s"))
             if d is not None and d >= 0:
                 return d
-        return max(0.0, (self.events[-1].ts - self.started).total_seconds())
+        return None
 
     @property
     def events_dropped(self) -> int:
@@ -473,7 +478,7 @@ def kpi_summary(events: Iterable[Event | Mapping], since: datetime | None = None
     escalated = [c for c in calls if c.escalated]
     reasons = Counter(c.final_reason for c in escalated)
     abandoned = sum(c.abandoned for c in calls)
-    durations = [c.duration_s for c in calls]
+    durations = [c.duration_s for c in calls if c.duration_s is not None]
 
     failed: Counter[str] = Counter()
     recorded: Counter[str] = Counter()
@@ -497,7 +502,7 @@ def kpi_summary(events: Iterable[Event | Mapping], since: datetime | None = None
 
     usages = [_usage(c) for c in calls]
     has_usage = any(u.any for u in usages)
-    cost = _mean([_cost(u, c.duration_s, rates) for u, c in zip(usages, calls)]) if has_usage else None
+    cost = _mean([_cost(u, c.duration_s or 0.0, rates) for u, c in zip(usages, calls)]) if has_usage else None
 
     danger = [c for c in calls if c.of(tm.DANGER_SIGNAL)]
     danger_esc = sum(any(e.data.get("reason") in _EMERGENCY for e in c.of(tm.ESCALATED)) for c in danger)
@@ -505,6 +510,7 @@ def kpi_summary(events: Iterable[Event | Mapping], since: datetime | None = None
     return KpiSummary(
         calls=n,
         orphan_calls=orphans,
+        in_progress_calls=sum(c.call_ended is None for c in calls),
         completed_calls=completed,
         completion_rate=_ratio(completed, n),
         escalated_calls=len(escalated),
@@ -569,7 +575,8 @@ def recent_calls(events: Iterable[Event | Mapping], limit: int = 50,
                  since: datetime | None = None) -> list[CallRow]:
     """One row per call, newest call_started first (ties by call_id).
     outcome: completed (claim_submitted) > escalated > abandoned > in_progress
-    (no call_ended). final_step: call_ended.final_step, else the last step entered.
+    (no call_ended). duration_s: call_ended.duration_s, None without a usable
+    one. final_step: call_ended.final_step, else the last step entered.
     furthest_step: the furthest funnel stage reached. turns: turn summaries with
     spoke True (greeting included)."""
     if limit <= 0:
@@ -656,11 +663,20 @@ def target_status(summary: KpiSummary, targets: Targets = Targets()) -> dict[str
     return out
 
 
+MANDATORY_TARGETS: tuple[str, ...] = ("completion_rate", "danger_escalation_recall",
+                                      "p95_response_latency_ms")
+
+
 def overall_status(results: Mapping[str, TargetResult]) -> Status:
-    """fail if any fails; else no_data if every result is no_data (or none); else pass."""
-    statuses = [r.status for r in results.values()]
-    if "fail" in statuses:
+    """Release-gate verdict. "fail" if ANY target fails (cost included); else
+    "no_data" if any MANDATORY target (completion_rate, danger_escalation_recall,
+    p95_response_latency_ms) is no_data or missing; else "pass". cost_per_call is
+    optional: its no_data is ignored, so an unmeasured safety recall or latency
+    can never yield a pass."""
+    if any(r.status == "fail" for r in results.values()):
         return "fail"
-    if all(s == "no_data" for s in statuses):
-        return "no_data"
+    for key in MANDATORY_TARGETS:
+        r = results.get(key)
+        if r is None or r.status != "pass":
+            return "no_data"
     return "pass"
