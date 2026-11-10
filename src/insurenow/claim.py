@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, fields
 from datetime import date
 from enum import Enum
@@ -68,7 +69,8 @@ class ClaimDraft:
         for name in REQUIRED_ORDER:
             if name == "fir_number" and self.loss_type not in FIR_LOSS_TYPES:
                 continue
-            if getattr(self, name) is None:
+            v = getattr(self, name)
+            if v is None or (isinstance(v, str) and not v.strip()):
                 out.append(name)
         return out
 
@@ -90,6 +92,10 @@ class CallbackRequest:
     claim_snapshot: dict = field(default_factory=dict)
 
 
+def _norm_reg(reg: str) -> str:
+    return re.sub(r"[\s-]", "", reg).upper()
+
+
 @dataclass(frozen=True)
 class Policy:
     policy_number: str
@@ -104,6 +110,6 @@ class Policy:
             return False, "the policy has expired"
         if not (self.start_date <= on <= self.end_date):
             return False, "the loss date is outside the policy period"
-        if vehicle_registration.replace(" ", "").upper() != self.vehicle_registration.replace(" ", "").upper():
+        if _norm_reg(vehicle_registration) != _norm_reg(self.vehicle_registration):
             return False, "the vehicle does not match the policy"
         return True, None

@@ -1,5 +1,6 @@
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
 import pytest
@@ -82,8 +83,7 @@ def test_seed_idempotent(store):
     seed_policies(store)
     assert len(SEED_POLICIES) == 5
     assert len({p.policy_number for p in SEED_POLICIES}) == 5
-    n = store._conn.execute("select count(*) from policies").fetchone()[0]
-    assert n == 5
+    assert len(store.list_policies()) == 5
 
 
 def test_covers_reasons():
@@ -102,3 +102,68 @@ def test_to_dict_json_safe():
     d = ClaimDraft(loss_type=LossType.GLASS, injuries=False)
     out = json.loads(json.dumps(d.to_dict()))
     assert out["loss_type"] == "glass" and out["injuries"] is False
+
+
+def test_covers_boundaries():
+    p = get_seed_policy("valid")
+    reg = p.vehicle_registration
+    assert p.covers(p.start_date, reg)[0]
+    assert p.covers(p.end_date, reg)[0]
+    from datetime import timedelta
+    assert not p.covers(p.start_date - timedelta(days=1), reg)[0]
+    assert not p.covers(p.end_date + timedelta(days=1), reg)[0]
+
+
+def test_covers_precedence_period_before_vehicle():
+    p = get_seed_policy("out_of_period")
+    ok, reason = p.covers(date(2026, 3, 1), "MH01ZZ9999")
+    assert not ok and "period" in reason
+
+
+def test_covers_normalises_registration():
+    p = get_seed_policy("valid")
+    assert p.covers(date(2026, 5, 1), "mh-12 ab-1234")[0]
+
+
+def test_whitespace_strings_are_missing():
+    d = ClaimDraft(policy_number="   ", loss_place="")
+    m = d.missing_fields()
+    assert "policy_number" in m and "loss_place" in m
+
+
+def test_per_year_sequence():
+    today = [date(2026, 12, 31)]
+    s = SqliteClaimStore(":memory:", today=lambda: today[0])
+    assert s.save_claim(ClaimDraft()) == "CLM-2026-000001"
+    assert s.save_claim(ClaimDraft()) == "CLM-2026-000002"
+    today[0] = date(2027, 1, 1)
+    assert s.save_claim(ClaimDraft()) == "CLM-2027-000001"
+    assert s.save_callback(CallbackRequest("r", "w", "p")) == "CB-000001"
+    today[0] = date(2028, 1, 1)
+    assert s.save_callback(CallbackRequest("r", "w", "p")) == "CB-000002"
+
+
+@pytest.mark.parametrize("kind", ["file", "memory"])
+def test_threaded_use(kind, tmp_path):
+    path = str(tmp_path / "t.db") if kind == "file" else ":memory:"
+    s = SqliteClaimStore(path, today=lambda: date(2026, 1, 1))
+    seed_policies(s)
+
+    def work(i):
+        assert s.get_policy("IN-AUTO-1001") is not None
+        return s.save_claim(ClaimDraft(caller_name=f"c{i}")), s.save_callback(
+            CallbackRequest("r", "w", "p"))
+
+    with ThreadPoolExecutor(8) as ex:
+        res = list(ex.map(work, range(40)))
+    assert len({r[0] for r in res}) == 40
+    assert len({r[1] for r in res}) == 40
+    assert len(s.list_claims()) == 40
+    s.close()
+
+
+def test_two_stores_same_file(tmp_path):
+    path = str(tmp_path / "shared.db")
+    a, b = SqliteClaimStore(path), SqliteClaimStore(path)
+    r1, r2 = a.save_claim(ClaimDraft()), b.save_claim(ClaimDraft())
+    assert r1 != r2

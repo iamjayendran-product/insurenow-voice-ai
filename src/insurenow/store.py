@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+from contextlib import contextmanager
 from datetime import date, datetime
-from typing import Callable, Protocol
+from typing import Callable, Iterator, Protocol
 
 from insurenow.claim import CallbackRequest, ClaimDraft, Policy
 
@@ -19,86 +21,154 @@ class ClaimStore(Protocol):
 
 
 class SqliteClaimStore:
+    """File DBs: one short-lived connection per operation (safe across threads and
+    processes, WAL + busy timeout). ":memory:": one shared connection behind a lock
+    (a per-call connection would be a fresh empty DB)."""
+
     def __init__(self, path: str, today: Callable[[], date] = date.today):
         self._today = today
-        self._conn = sqlite3.connect(path)
-        self._conn.row_factory = sqlite3.Row
+        self._path = path
+        self._lock = threading.RLock()
+        self._shared: sqlite3.Connection | None = None
+        if path == ":memory:":
+            self._shared = self._connect()
         self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self._path, timeout=10, check_same_thread=False, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 10000")
+        return conn
+
+    @contextmanager
+    def _tx(self, write: bool = False) -> Iterator[sqlite3.Connection]:
+        """Yield a connection; writes run in BEGIN IMMEDIATE with rollback on error."""
+        if self._shared is not None:
+            with self._lock:
+                yield from self._run(self._shared, write)
+        else:
+            conn = self._connect()
+            try:
+                yield from self._run(conn, write)
+            finally:
+                conn.close()
+
+    @staticmethod
+    def _run(conn: sqlite3.Connection, write: bool):
+        if not write:
+            yield conn
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
+
+    def close(self) -> None:
+        with self._lock:
+            if self._shared is not None:
+                self._shared.close()
+                self._shared = None
 
     def _init_schema(self) -> None:
         """Single place that creates tables; add new tables here."""
-        self._conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS policies (
-                policy_number TEXT PRIMARY KEY,
-                holder_name TEXT NOT NULL,
-                vehicle_registration TEXT NOT NULL,
-                start_date TEXT NOT NULL,
-                end_date TEXT NOT NULL,
-                status TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS claims (
-                seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                reference TEXT NOT NULL UNIQUE,
-                data TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS callbacks (
-                seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                id TEXT NOT NULL UNIQUE,
-                data TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );
-            """
-        )
-        self._conn.commit()
+        with self._tx() as conn:
+            if self._shared is None:
+                conn.execute("PRAGMA journal_mode=WAL")
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS policies (
+                    policy_number TEXT PRIMARY KEY,
+                    holder_name TEXT NOT NULL,
+                    vehicle_registration TEXT NOT NULL,
+                    start_date TEXT NOT NULL,
+                    end_date TEXT NOT NULL,
+                    status TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS claims (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    reference TEXT NOT NULL UNIQUE,
+                    data TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS callbacks (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id TEXT NOT NULL UNIQUE,
+                    data TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
 
     def _now(self) -> str:
+        # Real wall-clock time on purpose: the injected clock only drives the
+        # reference year; created_at is an audit timestamp.
         return datetime.now().isoformat(timespec="seconds")
 
     def add_policy(self, p: Policy) -> None:
-        self._conn.execute(
-            "INSERT OR REPLACE INTO policies VALUES (?,?,?,?,?,?)",
-            (p.policy_number, p.holder_name, p.vehicle_registration,
-             p.start_date.isoformat(), p.end_date.isoformat(), p.status),
-        )
-        self._conn.commit()
+        with self._tx(write=True) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO policies (policy_number, holder_name, vehicle_registration,"
+                " start_date, end_date, status) VALUES (?,?,?,?,?,?)",
+                (p.policy_number, p.holder_name, p.vehicle_registration,
+                 p.start_date.isoformat(), p.end_date.isoformat(), p.status),
+            )
 
-    def get_policy(self, number: str) -> Policy | None:
-        r = self._conn.execute("SELECT * FROM policies WHERE policy_number = ?", (number,)).fetchone()
-        if r is None:
-            return None
+    @staticmethod
+    def _policy(r: sqlite3.Row) -> Policy:
         return Policy(r["policy_number"], r["holder_name"], r["vehicle_registration"],
                       date.fromisoformat(r["start_date"]), date.fromisoformat(r["end_date"]), r["status"])
 
+    def get_policy(self, number: str) -> Policy | None:
+        with self._tx() as conn:
+            r = conn.execute("SELECT * FROM policies WHERE policy_number = ?", (number,)).fetchone()
+        return None if r is None else self._policy(r)
+
+    def list_policies(self) -> list[Policy]:
+        with self._tx() as conn:
+            rows = conn.execute("SELECT * FROM policies ORDER BY policy_number").fetchall()
+        return [self._policy(r) for r in rows]
+
     def save_claim(self, draft: ClaimDraft) -> str:
-        cur = self._conn.execute(
-            "INSERT INTO claims (reference, data, created_at) VALUES (?,?,?)",
-            ("pending", json.dumps(draft.to_dict()), self._now()),
-        )
-        ref = f"CLM-{self._today().year}-{cur.lastrowid:06d}"
-        self._conn.execute("UPDATE claims SET reference = ? WHERE seq = ?", (ref, cur.lastrowid))
-        self._conn.commit()
+        year = self._today().year
+        prefix = f"CLM-{year}-"
+        with self._tx(write=True) as conn:
+            n = conn.execute(
+                "SELECT COALESCE(MAX(CAST(substr(reference, ?) AS INTEGER)), 0) FROM claims"
+                " WHERE reference LIKE ?",
+                (len(prefix) + 1, prefix + "%"),
+            ).fetchone()[0] + 1
+            ref = f"{prefix}{n:06d}"
+            conn.execute(
+                "INSERT INTO claims (reference, data, created_at) VALUES (?,?,?)",
+                (ref, json.dumps(draft.to_dict()), self._now()),
+            )
         return ref
 
     def save_callback(self, req: CallbackRequest) -> str:
         data = {"reason": req.reason, "preferred_window": req.preferred_window, "phone": req.phone,
                 "language": req.language, "call_id": req.call_id, "claim_snapshot": req.claim_snapshot}
-        cur = self._conn.execute(
-            "INSERT INTO callbacks (id, data, created_at) VALUES (?,?,?)",
-            ("pending", json.dumps(data), self._now()),
-        )
-        cid = f"CB-{cur.lastrowid:06d}"
-        self._conn.execute("UPDATE callbacks SET id = ? WHERE seq = ?", (cid, cur.lastrowid))
-        self._conn.commit()
+        with self._tx(write=True) as conn:
+            n = conn.execute(
+                "SELECT COALESCE(MAX(CAST(substr(id, 4) AS INTEGER)), 0) FROM callbacks"
+            ).fetchone()[0] + 1
+            cid = f"CB-{n:06d}"
+            conn.execute(
+                "INSERT INTO callbacks (id, data, created_at) VALUES (?,?,?)",
+                (cid, json.dumps(data), self._now()),
+            )
         return cid
 
     def list_claims(self) -> list[dict]:
-        rows = self._conn.execute("SELECT reference, data, created_at FROM claims ORDER BY seq").fetchall()
+        with self._tx() as conn:
+            rows = conn.execute("SELECT reference, data, created_at FROM claims ORDER BY seq").fetchall()
         return [{"reference": r["reference"], **json.loads(r["data"]), "created_at": r["created_at"]} for r in rows]
 
     def list_callbacks(self) -> list[dict]:
-        rows = self._conn.execute("SELECT id, data, created_at FROM callbacks ORDER BY seq").fetchall()
+        with self._tx() as conn:
+            rows = conn.execute("SELECT id, data, created_at FROM callbacks ORDER BY seq").fetchall()
         return [{"id": r["id"], **json.loads(r["data"]), "created_at": r["created_at"]} for r in rows]
 
 
