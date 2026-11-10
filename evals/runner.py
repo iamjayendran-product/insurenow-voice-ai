@@ -43,16 +43,23 @@ _DIGIT_WORDS = {"0": "zero|oh|o", "1": "one", "2": "two", "3": "three", "4": "fo
 _SEP = r"[\s,.\-]*"
 _EDGE_L, _EDGE_R = r"(?<![A-Za-z0-9])", r"(?![A-Za-z0-9])"
 _POLICY_RE = re.compile(r"\bIN[\s\-]*AUTO[\s\-]*\d+\b", re.IGNORECASE)
-_PHONE_RE = re.compile(_EDGE_L + r"(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}" + _EDGE_R)
-_LICENCE_RE = re.compile(_EDGE_L + r"[A-Za-z]{2}[\s-]?\d{2}[\s-]?\d{11}" + _EDGE_R)
+# Separators may fall anywhere: "98765 43210", "9876-543-210", "mh-12-2011-0012345".
+_PHONE_RE = re.compile(_EDGE_L + r"(?:\+?91[\s-]?)?[6-9](?:[\s-]?\d){9}" + _EDGE_R)
+_LICENCE_RE = re.compile(_EDGE_L + r"[A-Za-z]{2}(?:[\s-]?\d){13}" + _EDGE_R)
 # Indian plates in any case ("MH12AB1234", "mh 12 ab 1234"); the digits keep words safe.
 _PLATE_RE = re.compile(_EDGE_L + r"[A-Za-z]{2}[\s-]?\d{1,2}[\s-]?[A-Za-z]{1,3}[\s-]?\d{4}" + _EDGE_R)
 # Any run of 7+ digits written with single spaces ("98765 43210", "9 8 7 6 5 4 3");
 # hyphens and commas are excluded so claim references and amounts survive.
-_SPACED_DIGITS_RE = re.compile(r"(?<![\w-])\d(?: ?\d){6,}(?![\w-])")
-# Seven or more spoken digit words, with "double"/"triple" repeaters.
+# At least one space is required, so unspaced amounts ("1500000 rupees") stay
+# visible to the compliance matcher.
+_SPACED_DIGITS_RE = re.compile(r"(?<![\w-])(?=(?:\d ?){7,})\d+(?: \d+)+(?![\w-])")
+# Seven or more spoken number words ("ninety eight seven six ..."), with
+# "double"/"triple" repeaters. Scale words (thousand, lakh) are not included, so
+# spoken amounts stay visible to the matcher.
 _DIGIT_WORDS_RE = re.compile(
-    r"\b(?:(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|double|triple)\b[\s,.\-]*){7,}",
+    r"\b(?:(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|"
+    r"fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|"
+    r"double|triple)\b[\s,.\-]*){7,}",
     re.IGNORECASE)
 _NAME_FIELDS = ("caller_name", "driver_name")
 
@@ -116,8 +123,8 @@ def _redact_obj(value: Any) -> Any:
     """redact_text over every string in a JSON-like value (seed values + generic regexes)."""
     if isinstance(value, str):
         return redact_text(value)
-    if isinstance(value, dict):
-        return {k: _redact_obj(v) for k, v in value.items()}
+    if isinstance(value, dict):  # keys too: a key can carry PII as easily as a value
+        return {redact_text(str(k)): _redact_obj(v) for k, v in value.items()}
     if isinstance(value, list):
         return [_redact_obj(v) for v in value]
     return value

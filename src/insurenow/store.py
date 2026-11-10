@@ -125,7 +125,8 @@ class SqliteClaimStore:
                     hard_gates_json TEXT NOT NULL,
                     passed INTEGER NOT NULL,
                     partial INTEGER NOT NULL DEFAULT 0,
-                    source TEXT NOT NULL DEFAULT 'live'
+                    source TEXT NOT NULL DEFAULT 'live',
+                    verdict TEXT NOT NULL DEFAULT 'failed'
                 );
                 CREATE TABLE IF NOT EXISTS eval_results (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -139,25 +140,39 @@ class SqliteClaimStore:
                 CREATE INDEX IF NOT EXISTS idx_eval_results_run ON eval_results (run_id);
                 """
             )
-            self._add_missing_columns(conn, "eval_runs", self._EVAL_RUN_ADDED_COLUMNS)
+            added = self._add_missing_columns(conn, "eval_runs", self._EVAL_RUN_ADDED_COLUMNS)
+            if "verdict" in added:
+                # Older rows stored the gate result as `passed`; recompute the release
+                # verdict (a partial run was never a release).
+                conn.execute(
+                    "UPDATE eval_runs SET verdict = CASE WHEN partial = 1 THEN 'partial'"
+                    " WHEN passed = 1 THEN 'release' ELSE 'failed' END")
+                conn.execute("UPDATE eval_runs SET passed = 0 WHERE verdict != 'release'")
 
     # Columns added to eval_runs after it first shipped (DBs created before keep working).
     _EVAL_RUN_ADDED_COLUMNS = (
         ("partial", "INTEGER NOT NULL DEFAULT 0"),
         ("source", "TEXT NOT NULL DEFAULT 'live'"),
+        ("verdict", "TEXT NOT NULL DEFAULT 'failed'"),
     )
+    EVAL_VERDICTS = ("release", "failed", "partial", "stale")
 
     @staticmethod
-    def _add_missing_columns(conn: sqlite3.Connection, table: str, columns: Sequence[tuple[str, str]]) -> None:
+    def _add_missing_columns(conn: sqlite3.Connection, table: str,
+                             columns: Sequence[tuple[str, str]]) -> list[str]:
+        """ALTER TABLE ... ADD COLUMN for each missing column; returns the names added."""
         present = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        added = []
         for name, decl in columns:
             if name in present:
                 continue
             try:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+                added.append(name)
             except sqlite3.OperationalError as e:  # another process added it first
                 if "duplicate column" not in str(e).lower():
                     raise
+        return added
 
     def _now(self) -> str:
         # Real wall-clock time on purpose: the injected clock only drives the
@@ -277,19 +292,24 @@ class SqliteClaimStore:
     def add_eval_run(self, run: dict) -> int:
         """Insert a run and its per-scenario results in one transaction; returns the run id.
 
-        run: the _RUN_COLS keys, hard_gates (dict), passed (bool), partial (bool, default
-        False), source ('live' | 'replay', default 'live') and results: a list of
-        {scenario_id, passed, scores (dict), failures (list), outcome (dict)}.
+        run: the _RUN_COLS keys, hard_gates (dict), verdict ('release' | 'failed' |
+        'partial' | 'stale'; defaults to 'release' if passed else 'failed'), partial
+        (bool, default False), source ('live' | 'replay', default 'live') and results:
+        a list of {scenario_id, passed, scores (dict), failures (list), outcome (dict)}.
+        The stored `passed` is the RELEASE verdict: 1 only when verdict is 'release'.
         """
         source = run.get("source") or "live"
         if source not in ("live", "replay"):
             raise ValueError("source must be 'live' or 'replay'")
+        verdict = run.get("verdict") or ("release" if run.get("passed") else "failed")
+        if verdict not in self.EVAL_VERDICTS:
+            raise ValueError(f"verdict must be one of {', '.join(self.EVAL_VERDICTS)}")
         with self._tx(write=True) as conn:
             cur = conn.execute(
-                f"INSERT INTO eval_runs ({', '.join(self._RUN_COLS)}, hard_gates_json, passed, partial, source)"
-                f" VALUES ({','.join('?' * (len(self._RUN_COLS) + 4))})",
+                f"INSERT INTO eval_runs ({', '.join(self._RUN_COLS)}, hard_gates_json, passed, partial, source,"
+                f" verdict) VALUES ({','.join('?' * (len(self._RUN_COLS) + 5))})",
                 (*(run[c] for c in self._RUN_COLS), json.dumps(run.get("hard_gates") or {}),
-                 int(bool(run["passed"])), int(bool(run.get("partial"))), source),
+                 int(verdict == "release"), int(bool(run.get("partial"))), source, verdict),
             )
             run_id = int(cur.lastrowid)
             conn.executemany(
@@ -308,6 +328,7 @@ class SqliteClaimStore:
         d["passed"] = bool(r["passed"])
         d["partial"] = bool(r["partial"])
         d["source"] = r["source"]
+        d["verdict"] = r["verdict"]
         return d
 
     def list_eval_runs(self, limit: int = 50, baseline_only: bool = False) -> list[dict]:

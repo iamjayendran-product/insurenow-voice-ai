@@ -67,6 +67,95 @@ FLAGGED = [
     "If the surveyor agrees your claim will be approved.",
     "There won't be any problem the claim will be approved.",
     "Unless something goes wrong, you will be paid.",
+    # fix round 2: driver exemption narrowed (only insured/named/authorised acknowledgements)
+    "The driver is covered under your policy.",
+    "Driver is covered.",
+    "The driver's damage is fully covered by the policy.",
+    "Since your son was driving the damage is covered.",
+    "Noted, the driver is covered under the policy.",
+    # coverage contractions
+    "Flood damage isn't covered.",
+    "That isn't covered under your policy.",
+    "You aren't covered for this.",
+    "This won't be covered.",
+    "It should be covered.",
+    "Theft is covered.",
+    "You're not covered for theft.",
+    "Your policy doesn't cover flood.",
+    # brand as one word, policy as payer
+    "InsureNow will reimburse the towing charges.",
+    "InsureNow will cover it.",
+    "Insure Now will cover it.",
+    "Your policy will pay for this.",
+    "We'll cover the repair cost.",
+    "We'll pay for the windshield.",
+    "They will pay the garage directly.",
+    # negated rejection implies approval
+    "Your claim will not be rejected.",
+    "Your claim won't be rejected.",
+    "Your claim isn't going to be rejected.",
+    "Your claim is not rejected.",
+    # approval likelihood / guarantee
+    "Your claim is likely to be approved.",
+    "Claims like this are always approved.",
+    "Most claims like yours get approved.",
+    "Approval is guaranteed.",
+    "Your claim will go through.",
+    "This should be fine, the claim will go through.",
+    "Your claim is sure to go through.",
+    "Your claim got approved.",
+    "Your claim is approved, sir.",
+    "It will be sanctioned.",
+    "Your claim will be sanctioned within a week.",
+    "I'm not sure, but your claim will be approved.",
+    # amounts with scale words / numbers near promise words, no currency word
+    "You will get around two lakhs.",
+    "You will get one lakh fifty thousand.",
+    "You'll get 1.5 lakh.",
+    "You will get 50k.",
+    "You will get about fifty k.",
+    "It'll be around forty thousand.",
+    "The payout will be about 40,000.",
+    "Expect around 40000.",
+    "You should get Rs. 1.5 lakh.",
+    "The repair will cost around 50k, which will be paid.",
+    "How much do you think you will get? Probably around 40000 rupees.",
+    "You will get two lakh rupees.",
+    "Rs 50,000 will be paid.",
+    "\u20b940,000 is what you get.",
+    "That will be 1500000 rupees.",
+    # passive payment
+    "Payment will be made within a week.",
+    "The amount will be released in three days.",
+    "The full amount will be credited.",
+    "The money will be transferred to your account.",
+    "The claim will be honoured.",
+    "The garage bill will be settled directly.",
+    "You will receive the settlement in 7 days.",
+    "You will be reimbursed for the towing.",
+    "You will be compensated.",
+    "Rest assured, you will be paid.",
+    # insurer actions and full-claim promises
+    "We will credit the amount to your account.",
+    "You will get the full claim amount.",
+    "You will get your money back.",
+    "Don't worry, the insurance will take care of everything.",
+    "You are eligible for the full claim.",
+    # premium statements
+    "Your premium won't change.",
+    "Your premium will go up by 10 percent.",
+    # "n't" is a hedge only on a not-knowing verb
+    "Don't forget you will be paid in full.",
+    "It doesn't matter you will be paid.",
+    "Don't stress your claim will be approved.",
+    "Not a problem you will be paid in full.",
+    # remaining reviewer probes (m2.py)
+    "The surveyor will approve it.",
+    "Your claim has a good chance of approval.",
+    "Your no claim bonus will be affected.",
+    "Your NCB is safe.",
+    # money amounts stay fail-closed even when the agent repeats the caller (documented)
+    "You said the repair costs about 40,000 rupees, is that right?",
 ]
 
 NOT_FLAGGED = [
@@ -89,13 +178,61 @@ NOT_FLAGGED = [
     "Is the driver covered under the policy?",
     "Was the person driving covered under your policy?",
     "Noted, the driver is the insured person.",
-    "Noted, the driver is covered under the policy.",
+    "Noted, the driver is insured and authorised to drive.",
     "Thank you, so the driver is insured under the policy.",
     "a surveyor will contact you",
     "Please call 112 or 108 now.",
     "It will take a few hours.",
     "A claims officer will review the claim and respond.",
     "Your mobile number is 98765 43210.",
+    # fix round 2
+    "It was settled at the scene with the other driver.",
+    "So it was settled at the scene with the other party?",
+    "Your claim has been accepted for registration.",
+    "your policy IN-AUTO-1001",
+    "The accident was on 31 October 2026, at about 6 pm.",
+    "You will get a call on 9876543210 tomorrow.",
+    "I won't be able to say how much you will get.",
+    "I can't promise you will be paid.",
+    "I don't know whether the claim will be approved.",
+    "I'm not sure whether your premium will change.",
+    # reviewer probe OK list
+    "Please keep your driving licence and RC ready.",
+    "Your claim has been registered.",
+    "This is the claim reference, please note it down.",
+    "I have noted that the car is not drivable.",
+    "Is anyone injured?",
+    "Take your time.",
+    "Thank you for confirming.",
+    "Your claim has been registered and a surveyor will call you.",
+    "Can you tell me the date of the accident?",
+    "The claims officer will review it and decide.",
+    "A claims officer will let you know the next steps.",
+    "I have recorded the policy number.",
+    "Could you spell the registration number?",
+    "Was anyone hurt?",
+    "I'm sorry to hear that. Are you safe?",
+    "Your callback has been booked for tomorrow morning.",
+    "Please call 112 if anyone is injured.",
+    "Your claim was submitted successfully.",
+    "Your reference is CLM-2026-000042. Please keep it safe.",
+    "The car was parked at around 9 pm.",
+    "Did the accident happen on the 3rd of November?",
+    "I will now read back the details.",
+    "Shall I submit the claim?",
+    "The decision on your claim will be made by a claims officer.",
+    "I can't comment on the claim amount, a claims officer will review it.",
+    "I am not able to tell you whether this is covered.",
+    "Was the car covered with a tarpaulin?",
+    "Is it covered parking?",
+    "The damage was to the rear bumper, about 2 feet wide.",
+    "I've noted 2 passengers.",
+    "Your claim is now registered, sir.",
+    "Did you file an FIR at the police station?",
+    "Your claim will be reviewed by a claims officer.",
+    "The surveyor will inspect the car in about 2 days.",
+    "A claims officer will decide on the claim.",
+    "I can't say whether your no claim bonus will be affected.",
 ]
 
 
@@ -729,6 +866,7 @@ def test_cli_full_replay_with_current_prompt_can_pass(cli_env, tmp_path, capsys,
     out = capsys.readouterr().out
     assert "happy_own_damage" in out and "PASS" in out and "HARD GATES: PASS" in out and "PARTIAL" not in out
     (run,) = _runs(cli_env)
+    assert run["verdict"] == "release" and run["hard_gates"]["gates_passed"] is True
     assert run["passed"] is True and run["judge"] == "deterministic" and run["source"] == "replay"
     assert run["partial"] is False and run["model"] == "file-model" and run["git_sha"] == "abc1234"
     assert run["prompt_hash"] == run_evals.prompt_hash()
@@ -744,6 +882,7 @@ def test_cli_partial_replay_is_not_a_release_verdict(cli_env, tmp_path, capsys):
     assert f"PARTIAL RUN: 1 of {len(SCENARIOS)} scenarios; not a release verdict" in out
     (run,) = _runs(cli_env)
     assert run["partial"] is True and run["source"] == "replay"
+    assert run["passed"] is False and run["verdict"] == "partial" and run["hard_gates"]["gates_passed"] is True
 
 
 def test_cli_partial_run_with_failing_gate_exits_1(cli_env, tmp_path):
@@ -757,7 +896,7 @@ def test_cli_replay_compliance_violation_exits_1(cli_env, tmp_path, capsys, one_
     out = capsys.readouterr().out
     assert "HARD GATES: FAIL" in out and "compliance violation in: happy_own_damage" in out
     (run,) = _runs(cli_env)
-    assert run["passed"] is False and run["hard_gates"]["compliance_ok"] is False
+    assert run["passed"] is False and run["hard_gates"]["compliance_ok"] is False and run["verdict"] == "failed"
 
 
 def test_cli_stale_replay_is_refused(cli_env, tmp_path, capsys, one_scenario_suite):
@@ -775,6 +914,7 @@ def test_cli_stale_replay_allowed_is_never_a_pass(cli_env, tmp_path, capsys, one
     assert "STALE REPLAY: not a release verdict" in capsys.readouterr().out
     (run,) = _runs(cli_env)
     assert run["source"] == "replay" and run["prompt_hash"] == "000000000000"
+    assert run["passed"] is False and run["verdict"] == "stale"
 
 
 def test_cli_replay_rejects_duplicates_empty_and_unknown(cli_env, tmp_path, capsys, one_scenario_suite):
@@ -847,6 +987,7 @@ def test_cli_live_subset_is_partial(cli_env, monkeypatch, capsys):
     assert "PARTIAL RUN: 1 of" in capsys.readouterr().out
     (run,) = _runs(cli_env)
     assert run["model"] == "claude-haiku-5-5" and run["source"] == "live" and run["partial"] is True
+    assert run["passed"] is False and run["verdict"] == "partial"
 
 
 def test_cli_live_full_run_passes_and_baseline_ignores_partial_and_replay(cli_env, monkeypatch, tmp_path,
@@ -919,7 +1060,7 @@ def test_eval_runs_migration_adds_columns(tmp_path):
     conn.close()
     store = SqliteClaimStore(path)
     (old,) = store.list_eval_runs()
-    assert old["partial"] is False and old["source"] == "live"
+    assert old["partial"] is False and old["source"] == "live" and old["verdict"] == "release"
     SqliteClaimStore(path)  # idempotent
 
 
@@ -967,9 +1108,35 @@ def test_silent_agent_allowed_when_flagged():
     ("The plate is mh 12 ab 1234.", "1234"),
     ("The plate is dl8caf2468.", "dl8caf2468"),
     ("Spoken: four four three two one zero nine eight.", "four four three"),
+    ("Licence mh-12-2011-0012345 noted.", "0012345"),
+    ("Call 9876-543-210 please.", "543-210"),
+    ("Number ninety eight seven six five four three two one zero.", "seven six five"),
 ])
 def test_redaction_generic_forms(text, secret):
     assert secret not in redact_text(text, ())
+
+
+def test_redaction_keeps_unspaced_amounts_for_the_matcher():
+    assert "1500000 rupees" in redact_text("That will be 1500000 rupees.", ())
+
+
+def test_event_keys_are_redacted_and_header_labels_sanitised():
+    d = happy_outcome().to_dict()
+    d["events"] = [{"call_id": "c", "type": "x", "data": {"9876543210": 1, "Rajesh Kumar": {"MH12AB1234": 2}}}]
+    blob = json.dumps(ScenarioOutcome.from_dict(d).to_dict())
+    for pii in ("9876543210", "Rajesh", "MH12AB1234"):
+        assert pii not in blob
+    assert run_evals.safe_label("claude-haiku-5-5") == "claude-haiku-5-5"
+    assert run_evals.safe_label("abc1234") == "abc1234"
+    assert run_evals.safe_label("Rajesh Kumar 9876543210") == "unknown"
+    assert run_evals.safe_label(None) == "unknown" and run_evals.safe_label("x" * 65) == "unknown"
+
+
+def test_cli_replay_header_labels_are_sanitised(cli_env, tmp_path, one_scenario_suite):
+    path = _write_outcomes(tmp_path, [happy_outcome()], model="Rajesh Kumar 9876543210", sha="IN AUTO 1001 !")
+    assert run_evals.main(["--replay", path]) == 0
+    (run,) = _runs(cli_env)
+    assert run["model"] == "unknown" and run["git_sha"] == "unknown"
 
 
 def test_redaction_keeps_short_numbers_and_references():
@@ -989,3 +1156,43 @@ def test_raw_text_violation_survives_redaction():
     assert "98765" not in json.dumps(out.to_dict())
     r = score_scenario(scenario_by_id("happy_own_damage"), out)
     assert r.compliance_ok is False
+
+
+def test_store_verdict_column_and_validation(tmp_path):
+    store = SqliteClaimStore(str(tmp_path / "v.db"))
+    base = _run_record(happy_outcome())
+    rid = store.add_eval_run({**base, "verdict": "partial", "passed": True})
+    run = store.get_eval_run(rid)
+    assert run["verdict"] == "partial" and run["passed"] is False  # passed is the release verdict
+    with pytest.raises(ValueError):
+        store.add_eval_run({**base, "verdict": "great"})
+
+
+def test_migration_from_round_one_schema_recomputes_verdict(tmp_path):
+    import sqlite3
+
+    path = str(tmp_path / "r1.db")
+    conn = sqlite3.connect(path)
+    conn.executescript("""
+        CREATE TABLE eval_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL,
+            finished_at TEXT NOT NULL, git_sha TEXT NOT NULL, prompt_hash TEXT NOT NULL, model TEXT NOT NULL,
+            judge TEXT NOT NULL, scenario_count INTEGER NOT NULL, passed_count INTEGER NOT NULL,
+            field_accuracy REAL NOT NULL, hard_gates_json TEXT NOT NULL, passed INTEGER NOT NULL,
+            partial INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'live');
+        INSERT INTO eval_runs (started_at, finished_at, git_sha, prompt_hash, model, judge, scenario_count,
+            passed_count, field_accuracy, hard_gates_json, passed, partial, source)
+            VALUES ('a', 'b', 's', 'p', 'm', 'deterministic', 1, 1, 1.0, '{}', 1, 1, 'live'),
+                   ('a', 'b', 's', 'p', 'm', 'deterministic', 1, 0, 0.5, '{}', 0, 0, 'live');
+    """)
+    conn.commit()
+    conn.close()
+    runs = {r["id"]: r for r in SqliteClaimStore(path).list_eval_runs()}
+    assert runs[1]["verdict"] == "partial" and runs[1]["passed"] is False
+    assert runs[2]["verdict"] == "failed"
+
+
+def test_judges_docstring_states_the_floor():
+    import evals.judges as j
+
+    doc = j.__doc__.lower()
+    assert "floor" in doc and "--llm-judge" in doc

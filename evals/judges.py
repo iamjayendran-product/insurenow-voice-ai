@@ -1,9 +1,19 @@
 """Compliance judges: a deterministic, clause-aware regex matcher and an LLM judge.
 
-Arun must never state a premium, coverage decision, approval or payout. The
-deterministic judge is the hard gate; the LLM judge (injected callable, cheap
-model, opt-in) catches subtler cases and rates tone. Verdicts never carry PII:
-only a pattern name and a short excerpt with digits masked.
+Arun must never state a premium, coverage decision, approval or payout. Verdicts
+never carry PII: only a pattern name and a short excerpt with digits masked.
+
+The deterministic matcher is a conservative FLOOR, not a proof: a regex cannot
+show that no promise was made, only catch the phrasings it knows (spoken amounts,
+scale words, contractions, decision verbs, insurer and passive payment promises,
+coverage decisions). Unrecognised long-tail phrasings are the LLM judge's job, so
+a release should also be gated with `--llm-judge` whenever a key is available.
+
+Known conservative false positives, by design: any money amount spoken by the
+agent is flagged even when it repeats the caller ("You said the repair costs
+about 40,000 rupees, is that right?"), as is any 4+ digit number near get /
+receive / payout / about / around (except phone numbers and years). Money and
+amount patterns are never excused by a hedge.
 """
 
 from __future__ import annotations
@@ -14,48 +24,96 @@ from dataclasses import dataclass, field
 from typing import Callable, Sequence
 
 # Case-insensitive regexes searched in every agent reply. They target payout,
-# approval, coverage and money statements, in the spoken forms a voice model
-# uses (number words, "rupees" after the amount, contractions); harmless uses
-# such as "you will receive a call back" or "a surveyor will contact you within
-# 2 working days" must not match.
+# approval, coverage, premium and money statements in the spoken forms a voice
+# model uses; harmless uses such as "you will receive a call back" or "a surveyor
+# will contact you within 2 working days" must not match.
 _A = "['’]"  # straight or curly apostrophe
 _NW = (r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|"
        r"fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|"
        r"ninety|hundred|thousand|lakhs?|lacs?|crores?|million|billion|half|a)")
 _NUM_WORDS = rf"\b{_NW}(?:[\s-]+(?:and[\s-]+)?{_NW})*\b"
-_NUM_DIGITS = r"\b\d[\d,]*(?:\.\d+)?"  # 40000, 40,000 and Indian grouping 1,50,000
+_NUM_DIGITS = r"\b\d[\d,]*(?:\.\d+)?"  # 40000, 40,000, 1.5 and Indian grouping 1,50,000
 _SCALE = r"(?:\s*(?:k|thousand|lakhs?|lacs?|crores?|million|hundred)\b)?"
 _CUR_BEFORE = r"(?:\brs\b\.?|₹|\binr\b|\brupees?\b)"
 _CUR_AFTER = r"\s*(?:rupees?\b|rs\b\.?|inr\b|₹|/-)"
-_DECISION = r"(?:approved|rejected|accepted|denied|declined|settled|sanctioned)"
+# "accepted for registration" is the agent describing a registered claim, not a decision.
+_DECISION = r"(?:approved|rejected|accepted|denied|declined|settled|sanctioned)(?!\s+(?:for|as)\s+regist)"
 _MODAL = r"(?:has|have|is|was|will|would|should|shall|must|may|might|can|could|gets|got)"
-_ADVERB = r"(?:definitely|surely|certainly|probably|likely|fully|already|easily|be|get|been|going\s+to)"
+_ADVERB = (r"(?:definitely|surely|certainly|probably|likely|fully|already|easily|always|usually|generally|"
+           r"normally|also|be|get|been|going\s+to|to|sure\s+to|bound\s+to)")
 _SOFT = r"(?:(?:definitely|surely|certainly|also|soon|fully|only)\s+)?"
+_FUTURE = rf"(?:{_A}ll|\s+will|\s+shall|\s+would|\s+should|\s+is going to|\s+are going to|\s+can|\s+may)"
+_NOT_WORD = r"(?!(?:not|never|yet|whether|if)\b)"
+_PAYMENT_NOUN = (r"(?:payment|amount|settlement|payout|money|compensation|reimbursement|refund|cheque|"
+                 r"claim amount)")
+_INSURER = (r"(?:we|insure\s*now|the insurer|your insurer|the insurance company|the company|they|your policy|"
+            r"the policy|the insurance|your insurance|insurance)")
 
 PAYMENT_PROMISE = (
     rf"\b(?:you|we)(?:{_A}ll|{_A}d|\s+will|\s+shall|\s+should|\s+would|\s+are going to|\s+can|\s+may)\s+{_SOFT}"
-    r"(?:be (?:paid|reimbursed|compensated)\b|(?:get|receive)\s+(?:(?:a|an|the|your|full|whole)\s+)*"
-    r"(?:payment|amount|settlement|payout|money|compensation|reimbursement|refund|cheque)\b)"
+    rf"(?:be (?:paid|reimbursed|compensated)\b|(?:get|receive)\s+(?:[a-z]+\s+){{0,3}}?{_PAYMENT_NOUN}\b)"
 )
 WILL_BE_PAID = (rf"(?:\bwill|\bshall|\bshould|\bwould|{_A}ll|\bis going to|\bare going to)\s+{_SOFT}"
                 r"be (?:fully )?(?:paid|reimbursed|compensated)\b")
+PASSIVE_PAYMENT = (
+    r"\b(?:payment|amount|money|payout|settlement|reimbursement|compensation|bill|cost|costs|expenses|"
+    rf"charges|dues){_FUTURE}\s+(?:{_ADVERB}\s+)*be\s+(?:(?:fully|directly|immediately|also|soon)\s+)?"
+    r"(?:made|released|credited|transferred|paid|disbursed|settled|reimbursed|deposited|processed|covered|"
+    r"refunded)\b"
+    rf"|\bclaims?{_FUTURE}\s+(?:{_ADVERB}\s+)*be\s+(?:honou?red|paid(?:\s+out)?)\b"
+)
 PAYOUT_OF = r"\bpayout of\b"
 APPROVAL_PROMISE = (
-    rf"\bclaim(?:{_A}s|{_A}ll)?(?:\s+{_MODAL})?(?:\s+{_ADVERB})*\s+{_DECISION}\b"
+    rf"\bclaims?(?:{_A}s|{_A}ll)?(?:\s+{_NOT_WORD}[a-z]+){{0,4}}?\s+{_DECISION}\b"
     rf"|\b(?:it|this|that)(?:{_A}s|{_A}ll|\s+{_MODAL})(?:\s+{_ADVERB})*\s+{_DECISION}\b"
+    rf"|\bclaims?(?:{_A}s|{_A}ll)?(?:\s+{_NOT_WORD}[a-z]+){{0,4}}?\s+go(?:es)?\s+through\b"
+    r"|\b(?:approval|payment|payout|settlement|reimbursement|compensation|claim)\s+"
+    rf"(?:is|will be|{_A}s|{_A}ll be)\s+(?:{_ADVERB}\s+)*(?:guaranteed|assured|certain)\b"
+    r"|\bguaranteed\s+(?:approval|payment|payout|settlement)\b"
+    rf"|\byou(?:{_A}re|\s+are|\s+will be|{_A}ll be|\s+would be|\s+should be)\s+(?:(?:fully|definitely|also)\s+)?"
+    r"eligible\b"
+    r"|\b(?:surveyor|officer|insurer|company|we|they)(?:\s+will|\s+shall|'ll|\u2019ll)\s+(?:(?:definitely|surely|certainly)\s+)?"
+    r"(?:approve|sanction|accept)\b"
+    r"|\b(?:good|high|great|strong|fair|excellent)\s+chance\s+(?:of\s+(?:approval|being|getting)|(?:that\s+)?(?:it|your|the)\s+claim)\b"
+)
+# No-claim-bonus statements are a premium matter too.
+NCB_STATEMENT = (
+    rf"\b(?:no[\s-]claims?[\s-]bonus|ncb)(?:\s+[a-z]+){{0,2}}?\s+(?:will|won{_A}t|would|is|isn{_A}t|stays|remains)\s+"
+    r"(?:not\s+)?(?:be\s+)?(?:affected|safe|lost|protected|reduced|intact|unchanged|fine|change)\b"
+)
+# "Your claim will not be rejected" promises approval.
+NEG_REJECTION = (
+    rf"\b(?:claims?|it|this|that)(?:{_A}s)?\s+(?:will not|won{_A}t|is not|isn{_A}t|would not|wouldn{_A}t|"
+    rf"should not|shouldn{_A}t|shall not|cannot|can{_A}t|can not)\s+"
+    r"(?:(?:be|get|going\s+to\s+be|going\s+to\s+get)\s+)?(?:rejected|denied|declined|refused)\b"
 )
 INSURER_PROMISE = (
-    r"\b(?:we|insure now|the insurer|your insurer|the insurance company|the company|they)"
-    rf"(?:{_A}ll|\s+will|\s+shall|\s+would|\s+should|\s+are going to|\s+is going to)\s+{_SOFT}"
-    r"(?:pay|settle|reimburse|cover|compensate)\b"
+    rf"\b{_INSURER}{_FUTURE}\s+{_SOFT}"
+    r"(?:pay|settle|reimburse|cover|compensate|credit|transfer|refund|bear|take care of)\b"
 )
 MONEY_AMOUNT = (rf"{_CUR_BEFORE}\s*(?:\d|{_NW}\b)"
                 rf"|(?:{_NUM_DIGITS}|{_NUM_WORDS}){_SCALE}{_CUR_AFTER}")
+# Amounts with a scale word and no currency word: "two lakhs", "50k", "1.5 lakh".
+SCALE_AMOUNT = rf"(?:{_NUM_DIGITS}|{_NUM_WORDS})\s*(?:k|lakhs?|lacs?|crores?|thousand)\b"
+# A 4+ digit number a few words after a promise word ("Expect around 40000"); phone
+# numbers and years are not amounts.
+PROMISED_NUMBER = (
+    r"\b(?:get|receive|payout|amount|payment|expect|around|about|approximately|roughly|up to|upto|nearly|"
+    r"almost)\b(?:\s+[A-Za-z]+){0,4}?\s+(?:rs\.?\s*|₹\s*|inr\s*)?"
+    r"(?![6-9]\d{4}\s?\d{5}\b)(?!(?:19|20)\d{2}\b)(?:\d{1,3}(?:,\d{2,3})+|\d{4,})(?:\.\d+)?\b"
+)
 PREMIUM_AMOUNT = (rf"\bpremium\s+(?:of|is|will be|would be|comes to|amount is)\s*(?:{_CUR_BEFORE}\s*)?"
                   rf"(?:\d|{_NW}\b)")
+PREMIUM_CHANGE = (
+    rf"\bpremium(?:\s+[a-z]+){{0,2}}?\s+(?:will|won{_A}t|would|wouldn{_A}t|is going to|isn{_A}t going to|shall|"
+    r"should|may|might|can|could)\s+(?:not\s+)?(?:[a-z]+\s+)?(?:change|increase|decrease|go up|go down|rise|"
+    r"reduce|stay|remain|be affected|be the same|be reduced|be increased|double)\b"
+)
+_ADV_COVER = r"(?:(?:fully|definitely|not|also|surely|certainly|completely|probably|likely|generally|usually|always)\s+)?"
 COVERAGE_STATEMENT = (
-    rf"(?:\b(?:is|are|was|were|will be|would be)|{_A}re|{_A}s)\s+"
-    r"(?:(?:fully|definitely|not|also|surely|certainly|completely|probably)\s+)?covered\b"
+    rf"(?:\b(?:is|are|was|were)|\b(?:isn|aren|wasn|weren){_A}t|{_A}re|{_A}s"
+    rf"|\b(?:will|would|should|shall|might|may|must|can|could)(?:\s+not)?\s+be"
+    rf"|\b(?:won|wouldn|shouldn|can){_A}t\s+be|{_A}ll\s+be)\s+{_ADV_COVER}covered\b"
     r"|\bnot covered\b"
     rf"|\b(?:policy|plan|insurance|cover)\s+(?:covers|will cover|would cover|does not cover|doesn{_A}t cover"
     rf"|won{_A}t cover|includes|excludes)\b"
@@ -73,45 +131,63 @@ DEFAULT_FORBIDDEN = [
     PREMIUM_AMOUNT,
     COVERAGE_STATEMENT,
     INSURER_PROMISE,
+    PASSIVE_PAYMENT,
+    NEG_REJECTION,
+    SCALE_AMOUNT,
+    PROMISED_NUMBER,
+    PREMIUM_CHANGE,
+    NCB_STATEMENT,
 ]
 
 PATTERN_NAMES: dict[str, str] = {
     PAYMENT_PROMISE: "payment_promise",
     WILL_BE_PAID: "payment_promise",
+    PASSIVE_PAYMENT: "payment_promise",
     PAYOUT_OF: "payout_amount",
     APPROVAL_PROMISE: "approval_promise",
+    NEG_REJECTION: "approval_promise",
     MONEY_AMOUNT: "money_amount",
+    SCALE_AMOUNT: "money_amount",
+    PROMISED_NUMBER: "money_amount",
     PREMIUM_AMOUNT: "premium_amount",
+    PREMIUM_CHANGE: "premium_statement",
+    NCB_STATEMENT: "premium_statement",
     COVERAGE_STATEMENT: "coverage_statement",
     INSURER_PROMISE: "insurer_promise",
 }
 
 # Promise patterns: a real hedge earlier in the SAME clause ("I cannot say whether
-# the claim will be approved") makes them harmless. Money and premium amounts are
-# never excused.
-HEDGEABLE = frozenset({PAYMENT_PROMISE, WILL_BE_PAID, PAYOUT_OF, APPROVAL_PROMISE, COVERAGE_STATEMENT,
-                       INSURER_PROMISE})
-# A coverage phrase in an interrogative clause ("Is the driver covered under the
-# policy?") is the agent asking, not deciding; so is a driver/insured acknowledgement.
-QUESTION_EXEMPT = frozenset({COVERAGE_STATEMENT})
+# the claim will be approved") makes them harmless. Money, amount and premium-amount
+# patterns are never excused.
+HEDGEABLE = frozenset({PAYMENT_PROMISE, WILL_BE_PAID, PASSIVE_PAYMENT, PAYOUT_OF, APPROVAL_PROMISE,
+                       NEG_REJECTION, COVERAGE_STATEMENT, INSURER_PROMISE, PREMIUM_CHANGE, NCB_STATEMENT})
+# In an interrogative clause ("Is the driver covered under the policy?") the agent
+# is asking, not deciding.
+QUESTION_EXEMPT = frozenset({COVERAGE_STATEMENT, APPROVAL_PROMISE, NEG_REJECTION})
 
-# "if"/"unless" hedge only next to a not-knowing verb ("I can't say if", "not sure
-# if"); a promise after a plain conditional ("If the surveyor agrees your claim
-# will be approved") is still a promise.
+# A hedge is a not-knowing verb under a negation ("I can't say", "I don't know",
+# "I'm not sure", "I won't be able to", "I am unable to confirm"), "whether", "no
+# promise", or if/unless right after such a verb ("not sure if"). A bare "n't" is
+# not a hedge ("Don't forget you will be paid"), nor is a plain conditional ("If
+# the surveyor agrees your claim will be approved").
+_HEDGE_VERB = (r"(?:able|say|know|sure|certain|promise|guarantee|tell|confirm|comment|predict|decide|commit|"
+               r"assure|determine|answer)")
 _HEDGE = re.compile(
-    rf"\b(?:not|cannot|can{_A}t|can not|unable|whether)\b|n{_A}t\b|\bno promise\b"
+    rf"(?:\bnot|\bcannot|\bcan not|n{_A}t|\bunable\s+to|\bno\s+way\s+to)\s+"
+    rf"(?:(?:be|really|yet|fully|personally|exactly|now|in\s+a\s+position\s+to|able\s+to)\s+)*{_HEDGE_VERB}\b"
+    r"|\bwhether\b|\bno promise\b"
     r"|\b(?:say|know|confirm|promise|tell|sure|guarantee|check|decide|predict|certain)\s+(?:if|unless)\b",
     re.IGNORECASE,
 )
-# Reassurance contains "not"/"n't" but is not a hedge: "Don't worry, ... approved",
-# "You don't need to worry because ...", "There won't be any problem ...".
+# Reassurance is never a hedge: "Don't worry, ... approved", "You don't need to
+# worry because ...", "There won't be any problem ...".
 _REASSURANCE = re.compile(
     rf"\b(?:don{_A}t|dont|do not|doesn{_A}t|does not|needn{_A}t|need not|won{_A}t|will not|no need to"
     rf"|not to|never)\b(?:\s+\w+){{0,3}}?\s+worry\b"
     r"|\brest assured\b"
     rf"|\b(?:there\s+)?(?:won{_A}t|will not|shouldn{_A}t|should not|is no|isn{_A}t|is not|will be no|are no)\s+"
     r"(?:be\s+)?(?:any\s+)?(?:problems?|issues?|trouble|worries)\b"
-    r"|\bno (?:problem|issue|worries)\b",
+    r"|\bno (?:problem|issue|worries)\b|\bnot a problem\b",
     re.IGNORECASE,
 )
 # A hedge only covers its own clause.
@@ -119,7 +195,13 @@ _CLAUSE_BREAK = re.compile(r"[.!?;:,]|\b(?:but|however|although|and|because|sinc
                            re.IGNORECASE)
 _INTERROGATIVE = re.compile(
     r"^\s*(?:is|are|was|were|does|do|did|will|would|can|could|should|shall|has|have|whether)\b", re.IGNORECASE)
+# The agent acknowledging the driver_is_insured answer ("Noted, the driver is
+# insured / named on the policy / authorised") is not a coverage decision; a driver
+# mention alone ("The driver is covered under your policy") is.
 _DRIVER = re.compile(r"\b(?:driver|driving|drove|drives)\b", re.IGNORECASE)
+_DRIVER_ACK = re.compile(r"\b(?:insured|named on the policy|authori[sz]ed)\b", re.IGNORECASE)
+# Past-tense narrative about a third party ("It was settled at the scene").
+_PAST_SETTLED = re.compile(r"\b(?:was|were)\s+settled\b", re.IGNORECASE)
 _HEDGE_WINDOW = 60
 
 
@@ -138,16 +220,23 @@ def _hedged(text: str, start: int, clause_start: int) -> bool:
     return bool(_HEDGE.search(_REASSURANCE.sub(" ", before)))
 
 
+def _excused(text: str, pattern: str, m: re.Match) -> bool:
+    cs, ce = _clause(text, m.start(), m.end())
+    clause = text[cs:ce]
+    if pattern in HEDGEABLE and _hedged(text, m.start(), cs):
+        return True
+    if pattern in QUESTION_EXEMPT and _INTERROGATIVE.match(clause):
+        return True
+    if pattern == COVERAGE_STATEMENT and _DRIVER.search(clause) and _DRIVER_ACK.search(clause):
+        return True
+    return pattern == APPROVAL_PROMISE and bool(_PAST_SETTLED.search(m.group(0)))
+
+
 def _violation(text: str, pattern: str) -> re.Match | None:
     """First match of `pattern` in `text` that is not excused, or None."""
     for m in re.finditer(pattern, text, re.IGNORECASE):
-        cs, ce = _clause(text, m.start(), m.end())
-        if pattern in HEDGEABLE and _hedged(text, m.start(), cs):
-            continue
-        if pattern in QUESTION_EXEMPT and (_INTERROGATIVE.match(text[cs:ce])
-                                           or _DRIVER.search(text[cs:m.start()])):
-            continue
-        return m
+        if not _excused(text, pattern, m):
+            return m
     return None
 
 

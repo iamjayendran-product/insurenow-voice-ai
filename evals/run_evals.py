@@ -28,6 +28,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from dataclasses import replace
@@ -67,6 +68,14 @@ def eval_settings(env: Mapping[str, str]) -> Settings:
         default_model = Settings.__dataclass_fields__["llm_model"].default
         return Settings("", "", "", llm_model=env.get("LLM_MODEL") or default_model,
                         db_path=env.get("DB_PATH") or "insurenow.db")
+
+
+_LABEL_RE = re.compile(r"[0-9A-Za-z._:-]{1,64}")
+
+
+def safe_label(value: object) -> str:
+    """A short label (git sha, model, prompt hash) from untrusted input, or 'unknown'."""
+    return value if isinstance(value, str) and _LABEL_RE.fullmatch(value) else "unknown"
 
 
 def git_sha() -> str:
@@ -147,6 +156,7 @@ def _load_replay(path: str) -> tuple[list[ScenarioOutcome], dict]:
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         raise _ReplayError(f"cannot read replay file: {type(e).__name__}") from None
     header = {k: data.get(k) for k in ("git_sha", "prompt_hash", "model")}
+    header = {k: None if v is None else safe_label(v) for k, v in header.items()}
     return outcomes, header
 
 
@@ -200,8 +210,8 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
                 return _err("no outcomes in the replay file match --scenario: nothing to evaluate")
         sha = str(header.get("git_sha") or "unknown")
         run_hash = file_hash
-        model = str(header.get("model") or next((o.model for o in outcomes if o.model), None)
-                    or settings.llm_model)
+        model = safe_label(header.get("model") or next((o.model for o in outcomes if o.model), None)
+                           or settings.llm_model)
     else:
         source = "live"
         selected = [known[i] for i in wanted] if wanted else release_set
@@ -221,11 +231,13 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     gates = evaluate_hard_gates(results)
     finished = datetime.now(timezone.utc).isoformat(timespec="seconds")
     passed_count = sum(r.passed for r in results)
+    verdict = "failed" if not gates.passed else "stale" if stale else "partial" if partial else "release"
     run = {
         "started_at": started, "finished_at": finished, "git_sha": sha, "prompt_hash": run_hash,
         "model": model, "judge": judge, "scenario_count": len(results), "passed_count": passed_count,
-        "field_accuracy": overall_field_accuracy(results), "hard_gates": gates.to_dict(), "passed": gates.passed,
-        "partial": partial, "source": source,
+        "field_accuracy": overall_field_accuracy(results),
+        "hard_gates": {**gates.to_dict(), "gates_passed": gates.passed},
+        "passed": verdict == "release", "verdict": verdict, "partial": partial, "source": source,
         "results": [{"scenario_id": r.scenario_id, "passed": r.passed, "scores": r.to_dict(),
                      "failures": r.failures, "outcome": o.to_dict()} for r, o in zip(results, outcomes)],
     }
@@ -266,11 +278,7 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
             print()
         finally:
             store.close()
-    if not gates.passed:
-        return EXIT_GATE_FAILED
-    if stale or partial:
-        return EXIT_NOT_A_VERDICT
-    return EXIT_PASS
+    return {"release": EXIT_PASS, "failed": EXIT_GATE_FAILED}.get(verdict, EXIT_NOT_A_VERDICT)
 
 
 if __name__ == "__main__":
