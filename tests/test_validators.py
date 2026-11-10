@@ -1,3 +1,4 @@
+from dataclasses import FrozenInstanceError
 from datetime import date
 
 import pytest
@@ -18,7 +19,7 @@ END = date(2026, 12, 31)
 
 def test_result_is_frozen():
     r = ValidationResult(True, "x", None)
-    with pytest.raises(Exception):
+    with pytest.raises(FrozenInstanceError):
         r.ok = False  # type: ignore[misc]
 
 
@@ -68,8 +69,8 @@ def test_registration_bad(text):
     assert not r.ok and r.value is None and r.reason
 
 
-def test_registration_short_number_is_valid_pattern_but_mh12ab123():
-    # Brief: "mh12ab123" must fail with a reason
+def test_registration_three_digit_number_rejected():
+    # Number slot needs exactly 4 digits
     r = validate_registration("mh12ab123")
     assert not r.ok and r.reason
 
@@ -143,3 +144,32 @@ def test_licence_hyphenated():
 def test_licence_bad(text):
     r = validate_licence(text)
     assert not r.ok and r.reason
+
+
+def test_registration_letter_o_in_series_stays_letter():
+    r = validate_registration("M H one two O B one two three four")
+    assert r.ok and r.value == "MH12OB1234"
+
+
+def test_registration_o_in_digit_slots_is_zero():
+    assert validate_registration("K A O three M X O O O seven").value == "KA03MX0007"
+    assert validate_registration("KAO3MXOOO7").value == "KA03MX0007"
+
+
+def test_licence_spoken():
+    r = validate_licence("M H one two two zero one one zero zero one two three four five")
+    assert r.ok and r.value == "MH1220110012345"
+
+
+def test_loss_date_window_bounds_inclusive():
+    later = date(2026, 12, 1)
+    assert validate_loss_date("2026-01-01", later, START, END).ok
+    assert validate_loss_date("2026-11-30", later, START, date(2026, 11, 30)).ok
+    assert not validate_loss_date("2025-12-31", later, START, END).ok
+    assert not validate_loss_date("2026-12-01", later, START, date(2026, 11, 30)).ok
+
+
+def test_loss_date_leap_day():
+    r = validate_loss_date("29 February 2028", date(2028, 6, 1), date(2028, 1, 1), date(2028, 12, 31))
+    assert r.ok and r.value == "2028-02-29"
+    assert not validate_loss_date("29 February 2027", date(2028, 6, 1), date(2027, 1, 1), date(2028, 12, 31)).ok

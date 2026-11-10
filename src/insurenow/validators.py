@@ -28,7 +28,7 @@ def _ok(value: str) -> ValidationResult:
     return ValidationResult(True, value, None)
 
 
-def normalize_spoken(text: str) -> str:
+def normalize_spoken(text: str, *, lone_o_as_zero: bool = True) -> str:
     """Turn dictated letters/digits into plain upper-case text.
 
     "M H one two A B double five four" -> "MH12AB554".
@@ -44,9 +44,10 @@ def normalize_spoken(text: str) -> str:
         piece = _DIGIT_WORDS.get(low, tok.upper())
         out.append(piece * repeat)
         repeat = 1
-    # A lone "O" next to digits is a zero ("K A O three" -> KA03).
+    # A lone "O" next to digits is a zero ("K A O three" -> KA03). Callers with
+    # a positional grammar (registrations) disable this and decide themselves.
     for i, piece in enumerate(out):
-        if piece == "O":
+        if lone_o_as_zero and piece == "O":
             prev_digit = i > 0 and out[i - 1][-1:].isdigit()
             next_digit = i + 1 < len(out) and out[i + 1][:1].isdigit()
             if prev_digit or next_digit:
@@ -55,12 +56,18 @@ def normalize_spoken(text: str) -> str:
 
 
 _REG_RE = re.compile(r"[A-Z]{2}\d{1,2}[A-Z]{1,3}\d{4}")
+# Letter O is accepted as a zero only in the two digit slots.
+_REG_LENIENT_RE = re.compile(r"([A-Z]{2})([\dO]{1,2})([A-Z]{1,3})([\dO]{4})")
 
 
 def validate_registration(text: str) -> ValidationResult:
-    value = re.sub(r"[^A-Z0-9]", "", normalize_spoken(text))
+    value = re.sub(r"[^A-Z0-9]", "", normalize_spoken(text, lone_o_as_zero=False))
     if _REG_RE.fullmatch(value):
         return _ok(value)
+    m = _REG_LENIENT_RE.fullmatch(value)
+    if m:
+        state, dist, series, num = m.groups()
+        return _ok(state + dist.replace("O", "0") + series + num.replace("O", "0"))
     return _fail(
         "That does not look like a vehicle registration number. "
         "It should be like M H 1 2 A B 1 2 3 4."
