@@ -381,3 +381,97 @@ def test_vendor_names_stay_out_of_worker():
     for vendor in ("silero", "deepgram", "cartesia", "anthropic"):
         assert vendor not in src, vendor
     assert callable(agent_mod.load_vad)
+
+
+# --- telemetry wiring ----------------------------------------------------------
+
+
+class FakeSession:
+    def __init__(self):
+        self.handlers = {}
+
+    def on(self, event, callback=None):
+        self.handlers.setdefault(event, []).append(callback)
+        return callback
+
+    def fire(self, event, arg):
+        for cb in self.handlers.get(event, []):
+            cb(arg)
+
+
+@pytest.fixture
+def tele():
+    from insurenow.telemetry import MemorySink
+
+    store = SqliteClaimStore(":memory:", today=lambda: TODAY)
+    seed_policies(store)
+    sink = MemorySink()
+    f = ClaimFlow(store, TODAY, sink=sink, call_id="call_agent")
+    f.start_call(model="m")
+    f.mark_consent_given()
+    return f, sink
+
+
+def test_tools_publish_and_emit_events_with_memory_sink(tele):
+    flow, sink = tele
+    published = []
+    agent = ArunAgent(flow, publish_state=published.append)
+    fill_via_tools(agent)
+    run(agent.read_back_details())
+    run(agent.confirm_and_submit())
+    assert published and published[-1]["claim_reference"] == flow.claim_reference
+    types = [e.type for e in sink.events]
+    assert "field_recorded" in types and "claim_submitted" in types
+    assert all(e.call_id == "call_agent" for e in sink.events)
+    blob = json.dumps([e.to_dict() for e in sink.events])
+    assert "9876543210" not in blob and "MH12AB1234" not in blob
+
+
+def test_attach_session_telemetry_maps_metrics_transcripts_and_close(tele):
+    from types import SimpleNamespace
+
+    from livekit.agents.metrics import EOUMetrics, LLMMetrics, TTSMetrics
+
+    from insurenow.agent import attach_session_telemetry
+
+    flow, sink = tele
+    session = FakeSession()
+    attach_session_telemetry(session, flow, model="claude-test")
+    sid = "speech_1"
+    for m in (
+        EOUMetrics(timestamp=1.0, end_of_utterance_delay=0.5, transcription_delay=0.1,
+                   on_user_turn_completed_delay=0.0, speech_id=sid),
+        LLMMetrics(label="l", request_id="r", timestamp=1.0, duration=1.0, ttft=0.4, cancelled=False,
+                   completion_tokens=3, prompt_tokens=7, prompt_cached_tokens=0, total_tokens=10,
+                   tokens_per_second=1.0, speech_id=sid),
+        TTSMetrics(label="t", request_id="r2", timestamp=1.0, ttfb=0.3, duration=1.0, audio_duration=1.0,
+                   cancelled=False, characters_count=5, streamed=True, speech_id=sid),
+    ):
+        session.fire("metrics_collected", SimpleNamespace(metrics=m))
+    session.fire("user_input_transcribed", SimpleNamespace(transcript="my friend is bleeding", is_final=False))
+    session.fire("user_input_transcribed", SimpleNamespace(transcript="my friend is bleeding", is_final=True))
+    session.fire("user_input_transcribed", SimpleNamespace(transcript="no one is hurt", is_final=True))
+    session.fire("close", SimpleNamespace(reason="participant_disconnected", error=None))
+    session.fire("close", SimpleNamespace(reason="participant_disconnected", error=None))
+
+    by_type = {}
+    for e in sink.events:
+        by_type.setdefault(e.type, []).append(e)
+    turn = [e for e in by_type["turn_metrics"] if e.data["kind"] == "turn"]
+    assert turn[0].data["response_latency_ms"] == pytest.approx(1200.0)
+    assert by_type["llm_usage"][0].data["model"] == "claude-test"
+    assert len(by_type["danger_signal"]) == 1 and by_type["danger_signal"][0].data == {}
+    assert len(by_type["call_ended"]) == 1
+    assert "bleeding" not in json.dumps([e.to_dict() for e in sink.events])
+
+
+def test_attach_session_telemetry_never_raises(tele):
+    from types import SimpleNamespace
+
+    from insurenow.agent import attach_session_telemetry
+
+    flow, _ = tele
+    session = FakeSession()
+    attach_session_telemetry(session, flow, model=None)
+    session.fire("metrics_collected", SimpleNamespace(metrics=object()))
+    session.fire("user_input_transcribed", SimpleNamespace())

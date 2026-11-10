@@ -3,18 +3,23 @@
 The LLM talks; this module decides what is missing, what is valid and when to
 escalate. The current step is always derived from the draft (never stored), so
 out-of-order or multi-fact answers cannot desync it. No logging: values are PII.
+
+Telemetry: state changes emit events (see telemetry.py for the schema) through
+small `_emit_*` helpers. Events carry field names and stable codes, never values.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, fields
-from datetime import date
+from datetime import date, datetime
 from enum import Enum
 from typing import Callable
 
+from insurenow import telemetry as tm
 from insurenow.claim import FIR_LOSS_TYPES, CallbackRequest, ClaimDraft, LossType, Policy
 from insurenow.store import ClaimStore
+from insurenow.telemetry import Clock, Event, EventSink, NullSink, new_call_id, safe_emit, utcnow
 from insurenow.validators import (
     ValidationResult,
     normalize_spoken,
@@ -191,6 +196,38 @@ def _negated(words: list[str], i: int) -> bool:
     return any(w in _NEGATORS for w in words[max(0, i - _NEGATION_WINDOW):i])
 
 
+def mentions_danger(text: str) -> bool:
+    """True when the text has a non-negated injury/danger word ("my friend is bleeding")."""
+    words = _tokens(text)
+    return any(_is_injury_word(words, i) and not _negated(words, i) for i in range(len(words)))
+
+
+# Stable telemetry codes for failure reasons (matched on the sayable reason text,
+# checked in order). Keep in step with validators.py and the handlers below.
+_REASON_CODES: tuple[tuple[str, str], ...] = (
+    ("unknown field", "unknown_field"),
+    ("already been submitted", "already_submitted"),
+    ("could not find a policy", "policy_not_found"),
+    ("policy has expired", "policy_expired"),
+    ("does not match", "vehicle_mismatch"),
+    ("outside", "outside_period"),
+    ("in the future", "future_date"),
+    ("did not catch", "blank"),
+    ("does not look like", "invalid_format"),
+    ("does not sound like", "invalid_format"),
+    ("has 15 characters", "invalid_format"),
+    ("could not understand", "unparseable"),
+    ("could not tell", "unparseable"),
+    ("yes or a no", "unparseable"),
+    ("is anyone hurt", "unparseable"),
+)
+
+
+def reason_code(reason: str | None) -> str:
+    low = (reason or "").lower()
+    return next((code for needle, code in _REASON_CODES if needle in low), "invalid")
+
+
 def parse_injuries(text: str) -> bool | None:
     """Fail safe: any non-negated injury word means yes, whatever came first."""
     words = _tokens(text)
@@ -216,7 +253,14 @@ def parse_loss_type(text: str) -> LossType | None:
 
 
 class ClaimFlow:
-    def __init__(self, store: ClaimStore, today: date):
+    def __init__(
+        self,
+        store: ClaimStore,
+        today: date,
+        sink: EventSink | None = None,
+        call_id: str | None = None,
+        clock: Clock = utcnow,
+    ):
         self._store = store
         self._today = today
         self.draft = ClaimDraft()
@@ -239,6 +283,69 @@ class ClaimFlow:
             "driver_is_insured": self._handle_bool,
             "drivable": self._handle_bool,
         }
+        self.call_id = call_id or new_call_id()
+        self._sink: EventSink = sink if sink is not None else NullSink()
+        self._clock = clock
+        self._started_at: datetime | None = None
+        self._ended = False
+        self._last_step = self.current_step()
+
+    # ---- telemetry ---------------------------------------------------------
+
+    @property
+    def sink(self) -> EventSink:
+        return self._sink
+
+    @property
+    def clock(self) -> Clock:
+        return self._clock
+
+    def emit_event(self, type_: str, *, field: str | None = None, data: dict | None = None) -> None:
+        """Emit an event for this call. Never raises.
+
+        event.step is the step the call was in when it happened (for step_entered:
+        the step just entered), so a field_recorded that completes a step is tagged
+        with that step, not the next one.
+        """
+        now = self._clock()
+        if self._started_at is None:
+            self._started_at = now
+        step = self._last_step.name
+        safe_emit(self._sink, Event(self.call_id, now, type_, step=step, field=field, data=data or {}))
+
+    def _elapsed_s(self) -> float:
+        if self._started_at is None:
+            return 0.0
+        return round((self._clock() - self._started_at).total_seconds(), 3)
+
+    def start_call(self, model: str | None = None) -> None:
+        """Mark the start of the call (the worker calls it at session start)."""
+        self._started_at = self._clock()
+        self.emit_event(tm.CALL_STARTED, data={"model": model})
+        self.emit_event(tm.STEP_ENTERED)
+
+    def end_call(self) -> None:
+        """Emit call_ended once; later calls are ignored."""
+        if self._ended:
+            return
+        self._ended = True
+        completed = self.claim_reference is not None
+        self.emit_event(tm.CALL_ENDED, data={
+            "duration_s": self._elapsed_s(),
+            "final_step": self.current_step().name,
+            "completed": completed,
+            "abandoned": not completed and self.callback_id is None,
+        })
+
+    def _sync_step(self) -> None:
+        step = self.current_step()
+        if step is not self._last_step:
+            self._last_step = step
+            self.emit_event(tm.STEP_ENTERED)
+
+    def _emit_validation_failed(self, name: str | None, reason: str | None, attempt: int) -> None:
+        self.emit_event(tm.VALIDATION_FAILED, field=name,
+                        data={"reason_code": reason_code(reason), "attempt": attempt})
 
     # ---- step derivation -------------------------------------------------
 
@@ -263,6 +370,7 @@ class ClaimFlow:
 
     def mark_consent_given(self) -> None:
         self._consent = True
+        self._sync_step()
 
     def _store_field(self, name: str, value: object) -> None:
         setattr(self.draft, name, value)
@@ -276,8 +384,9 @@ class ClaimFlow:
         self._policy = policy
         self._store_field("policy_number", policy.policy_number)
 
-    def _register_failure(self, name: str) -> None:
+    def _register_failure(self, name: str, reason: str | None) -> None:
         self._failures[name] = self._failures.get(name, 0) + 1
+        self._emit_validation_failed(name, reason, self._failures[name])
         if name == "injuries":  # fail safe: an unclear safety answer is never "validation"
             if self._failures[name] >= MAX_UNCLEAR_SAFETY:
                 self._escalate("injury")
@@ -290,7 +399,12 @@ class ClaimFlow:
     def _escalate(self, reason: str) -> None:
         current = self.escalation_reason
         if current is None or _ESCALATION_PRIORITY.get(reason, 1) > _ESCALATION_PRIORITY.get(current, 1):
+            from_step = self._last_step.name  # the step the caller was in
             self.escalation_reason = reason
+            data: dict = {"reason": reason, "from_step": from_step}
+            if current is not None:
+                data.update(upgraded=True, previous_reason=current)
+            self.emit_event(tm.ESCALATED, data=data)
 
     def _mark_read_back(self) -> None:
         self.read_back_done = True
@@ -300,28 +414,35 @@ class ClaimFlow:
 
     def _set_reference(self, reference: str) -> None:
         self.claim_reference = reference
+        self.emit_event(tm.CLAIM_SUBMITTED, data={"reference": reference, "duration_s": self._elapsed_s()})
 
-    def _set_callback(self, callback_id: str) -> None:
+    def _set_callback(self, callback_id: str, reason: str) -> None:
         self.callback_id = callback_id
+        self.emit_event(tm.CALLBACK_REQUESTED, data={"callback_id": callback_id, "reason": reason})
 
     # ---- recording -------------------------------------------------------
 
     def record(self, field: str, value: str) -> RecordResult:
         text = "" if value is None else str(value)
         if field not in _DRAFT_FIELDS:
-            return self._result(False, field, None, f"unknown field '{field}'")
+            reason = f"unknown field '{field}'"
+            self._emit_validation_failed(None, reason, 0)  # the name is free text: not emitted
+            return self._result(False, field, None, reason)
         if self.claim_reference is not None:
-            return self._result(False, field, None, "The claim has already been submitted.")
+            reason = "The claim has already been submitted."
+            self._emit_validation_failed(field, reason, 0)
+            return self._result(False, field, None, reason)
         at_confirm = self.current_step() is Step.CONFIRM
         outcome = self._handlers.get(field, self._handle_text)(text)
         if not outcome.ok:
             if at_confirm:  # the caller disowned something; never submit the old read-back
                 self._invalidate_read_back()
-            self._register_failure(field)
+            self._register_failure(field, outcome.reason)
             return self._result(False, field, None, outcome.reason)
         self._reset_failures(field)
         if field != "policy_number":  # the policy handler stores via _set_policy
             self._store_field(field, outcome.stored)
+        self.emit_event(tm.FIELD_RECORDED, field=field, data={"ok": True})
         if field == "injuries" and outcome.stored is True:
             self._escalate("injury")
         return self._result(True, field, outcome.shown, outcome.note)
@@ -329,9 +450,12 @@ class ClaimFlow:
     def correct(self, field: str, value: str) -> RecordResult:
         """Same rules as record(). Any correction, even a rejected one, voids the read-back."""
         self._invalidate_read_back()
-        return self.record(field, value)
+        result = self.record(field, value)
+        self.emit_event(tm.CORRECTION, field=field, data={"ok": result.ok})
+        return result
 
     def _result(self, ok: bool, field: str, value: str | None, reason: str | None) -> RecordResult:
+        self._sync_step()
         escalated = self.current_step() is Step.ESCALATED
         return RecordResult(ok, field, value, reason, escalated, self.next_prompt_hint())
 
@@ -431,6 +555,7 @@ class ClaimFlow:
     def report_danger(self, description: str) -> str:
         """Caller is in danger: escalate at once. The description is not stored or logged."""
         self._escalate("danger")
+        self._sync_step()
         return self.next_prompt_hint()
 
     def request_callback(self, reason: str, preferred_window: str, phone: str) -> str:
@@ -443,9 +568,11 @@ class ClaimFlow:
             reason=self.escalation_reason,
             preferred_window=(preferred_window or "").strip(),
             phone=v.value,
+            call_id=self.call_id,
             claim_snapshot=self.draft.to_dict(),
         )
-        self._set_callback(self._store.save_callback(req))
+        self._set_callback(self._store.save_callback(req), req.reason)
+        self._sync_step()
         return self.callback_id
 
     # ---- confirmation ----------------------------------------------------
@@ -472,6 +599,7 @@ class ClaimFlow:
         if not self.read_back_done:
             raise ValueError("Call read_back and get the caller's confirmation before submitting.")
         self._set_reference(self._store.save_claim(self.draft))
+        self._sync_step()
         return self.claim_reference
 
     # ---- hints -------------------------------------------------------------

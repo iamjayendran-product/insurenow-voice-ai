@@ -21,10 +21,18 @@ install_pii_log_filter()
 
 from livekit.agents import AgentServer, JobContext, JobProcess, cli  # noqa: E402
 
-from insurenow.agent import GREETING, STATE_TOPIC, ArunAgent, build_session, load_vad  # noqa: E402
+from insurenow.agent import (  # noqa: E402
+    GREETING,
+    STATE_TOPIC,
+    ArunAgent,
+    attach_session_telemetry,
+    build_session,
+    load_vad,
+)
 from insurenow.config import load_settings  # noqa: E402
 from insurenow.flow import ClaimFlow  # noqa: E402
 from insurenow.store import SqliteClaimStore, seed_policies  # noqa: E402
+from insurenow.telemetry import CompositeSink, JsonLogSink, SqliteEventSink, new_call_id  # noqa: E402
 
 logger = logging.getLogger("insurenow.worker")
 
@@ -56,15 +64,24 @@ async def entrypoint(ctx: JobContext) -> None:
     store = SqliteClaimStore(settings.db_path)
     seed_policies(store)
 
-    async def _close_store() -> None:
+    # One call_id for the flow and every event of this call.
+    sink = CompositeSink(SqliteEventSink(store), JsonLogSink())
+    flow = ClaimFlow(store, date.today(), sink=sink, call_id=new_call_id())
+
+    # One callback: shutdown callbacks run concurrently, and call_ended must be
+    # written before the store closes. end_call is idempotent (session "close"
+    # usually emits it first).
+    async def _shutdown() -> None:
+        flow.end_call()
         store.close()
 
-    ctx.add_shutdown_callback(_close_store)
-    flow = ClaimFlow(store, date.today())
+    ctx.add_shutdown_callback(_shutdown)
     agent = ArunAgent(flow, publish_state=make_publisher(ctx))
 
     vad = ctx.proc.userdata.get("vad")
     session = build_session(settings, **({"vad": vad} if vad is not None else {}))
+    attach_session_telemetry(session, flow, model=settings.llm_model)
+    flow.start_call(model=settings.llm_model)
     await session.start(agent=agent, room=ctx.room)
 
     # Interruptible on purpose: a caller who says "my friend is hurt" over the

@@ -24,7 +24,9 @@ from livekit.plugins.turn_detector.english import EnglishModel
 
 from insurenow.claim import ClaimDraft
 from insurenow.config import Settings
-from insurenow.flow import ClaimFlow, RecordResult
+from insurenow import telemetry as tm
+from insurenow.flow import ClaimFlow, RecordResult, mentions_danger
+from insurenow.telemetry import MetricsMapper, safe_emit
 
 logger = logging.getLogger("insurenow.agent")
 
@@ -270,6 +272,47 @@ class ArunAgent(Agent):
             return _GENERIC_FAILURE
         await self.publish()
         return f"Claim submitted. {self._flow.next_prompt_hint()}"
+
+
+# ---- session telemetry -------------------------------------------------------------
+
+
+def attach_session_telemetry(session: Any, flow: ClaimFlow, *, model: str | None) -> None:
+    """Subscribe to the livekit-agents 1.8.11 session events that feed telemetry.
+
+    - "metrics_collected" (MetricsCollectedEvent.metrics: EOU/LLM/TTS/STT metrics)
+      -> turn_metrics / llm_usage, per metric object, plus a per-speech "turn" summary.
+      livekit 1.8.11 logs a deprecation warning on subscribe; it still emits it.
+    - "user_input_transcribed" (transcript, is_final) -> danger_signal on final
+      transcripts that mention injury or danger. The text is never stored or logged.
+    - "close" (CloseEvent) -> call_ended (once; the worker's shutdown hook is a backstop).
+    Handlers never raise into the session.
+    """
+    mapper = MetricsMapper(flow.call_id, flow.clock, model=model)
+
+    def on_metrics(ev: Any) -> None:
+        try:
+            for event in mapper.map(ev.metrics, step=flow.current_step().name):
+                safe_emit(flow.sink, event)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("metrics telemetry failed: %s", type(e).__name__)
+
+    def on_transcript(ev: Any) -> None:
+        try:
+            if ev.is_final and mentions_danger(ev.transcript or ""):
+                flow.emit_event(tm.DANGER_SIGNAL)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("transcript telemetry failed: %s", type(e).__name__)
+
+    def on_close(_ev: Any) -> None:
+        try:
+            flow.end_call()
+        except Exception as e:  # noqa: BLE001
+            logger.warning("call_ended telemetry failed: %s", type(e).__name__)
+
+    session.on("metrics_collected", on_metrics)
+    session.on("user_input_transcribed", on_transcript)
+    session.on("close", on_close)
 
 
 # ---- session factory (the only place vendor plugins are chosen) ---------------

@@ -7,9 +7,10 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from datetime import date, datetime
-from typing import Callable, Iterator, Protocol
+from typing import Callable, Iterator, Protocol, Sequence
 
 from insurenow.claim import CallbackRequest, ClaimDraft, Policy
+from insurenow.telemetry import format_ts
 
 
 class ClaimStore(Protocol):
@@ -99,6 +100,17 @@ class SqliteClaimStore:
                     data TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    call_id TEXT NOT NULL,
+                    ts TEXT NOT NULL,
+                    type TEXT NOT NULL,
+                    step TEXT,
+                    field TEXT,
+                    data TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_events_call ON events (call_id);
+                CREATE INDEX IF NOT EXISTS idx_events_type_ts ON events (type, ts);
                 """
             )
 
@@ -170,6 +182,45 @@ class SqliteClaimStore:
         with self._tx() as conn:
             rows = conn.execute("SELECT id, data, created_at FROM callbacks ORDER BY seq").fetchall()
         return [{"id": r["id"], **json.loads(r["data"]), "created_at": r["created_at"]} for r in rows]
+
+    # ---- telemetry events (masked by the sink; not part of ClaimStore) ---------
+
+    def add_event(self, event: dict) -> None:
+        """Insert one event dict (Event.to_dict() shape; ts is a UTC ISO string)."""
+        with self._tx(write=True) as conn:
+            conn.execute(
+                "INSERT INTO events (call_id, ts, type, step, field, data) VALUES (?,?,?,?,?,?)",
+                (event["call_id"], event["ts"], event["type"], event.get("step"),
+                 event.get("field"), json.dumps(event.get("data") or {})),
+            )
+
+    def list_events(
+        self,
+        since: datetime | None = None,
+        call_id: str | None = None,
+        types: Sequence[str] | None = None,
+    ) -> list[dict]:
+        """Events in insertion order; `since` is inclusive (ts >= since)."""
+        where, args = [], []
+        if since is not None:
+            if since.tzinfo is None:
+                raise ValueError("since must be timezone-aware")
+            where.append("ts >= ?")
+            args.append(format_ts(since))  # same fixed-width form the sink writes
+        if call_id is not None:
+            where.append("call_id = ?")
+            args.append(call_id)
+        if types is not None:
+            types = list(types)
+            if not types:
+                return []
+            where.append(f"type IN ({','.join('?' * len(types))})")
+            args.extend(types)
+        sql = "SELECT * FROM events" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY id"
+        with self._tx() as conn:
+            rows = conn.execute(sql, args).fetchall()
+        return [{"id": r["id"], "call_id": r["call_id"], "ts": r["ts"], "type": r["type"],
+                 "step": r["step"], "field": r["field"], "data": json.loads(r["data"])} for r in rows]
 
 
 # Mock policyholders. Labels map via _SEED_LABELS.
