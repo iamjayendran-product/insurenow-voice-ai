@@ -972,6 +972,7 @@ name = "insurenow"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "anthropic" },
     { name = "fastapi" },
     { name = "livekit-agents" },
     { name = "livekit-api" },
@@ -993,6 +994,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "anthropic", specifier = ">=1.17.0" },
     { name = "fastapi", specifier = ">=0.162.2" },
     { name = "livekit-agents", specifier = ">=1.8.11" },
     { name = "livekit-api", specifier = ">=1.2.2" },

@@ -111,6 +111,30 @@ class SqliteClaimStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_events_call ON events (call_id);
                 CREATE INDEX IF NOT EXISTS idx_events_type_ts ON events (type, ts);
+                CREATE TABLE IF NOT EXISTS eval_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT NOT NULL,
+                    git_sha TEXT NOT NULL,
+                    prompt_hash TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    judge TEXT NOT NULL,
+                    scenario_count INTEGER NOT NULL,
+                    passed_count INTEGER NOT NULL,
+                    field_accuracy REAL NOT NULL,
+                    hard_gates_json TEXT NOT NULL,
+                    passed INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS eval_results (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id INTEGER NOT NULL REFERENCES eval_runs (id),
+                    scenario_id TEXT NOT NULL,
+                    passed INTEGER NOT NULL,
+                    scores_json TEXT NOT NULL,
+                    failures_json TEXT NOT NULL,
+                    outcome_json TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_eval_results_run ON eval_results (run_id);
                 """
             )
 
@@ -222,6 +246,61 @@ class SqliteClaimStore:
             rows = conn.execute(sql, args).fetchall()
         return [{"id": r["id"], "call_id": r["call_id"], "ts": r["ts"], "type": r["type"],
                  "step": r["step"], "field": r["field"], "data": json.loads(r["data"])} for r in rows]
+
+    # ---- eval runs (evals/; not part of ClaimStore) --------------------------------
+    # The caller passes PII-free data (evals.runner outcomes are redacted and masked).
+
+    _RUN_COLS = ("started_at", "finished_at", "git_sha", "prompt_hash", "model", "judge",
+                 "scenario_count", "passed_count", "field_accuracy")
+
+    def add_eval_run(self, run: dict) -> int:
+        """Insert a run and its per-scenario results in one transaction; returns the run id.
+
+        run: the _RUN_COLS keys, hard_gates (dict), passed (bool) and results: a list of
+        {scenario_id, passed, scores (dict), failures (list), outcome (dict)}.
+        """
+        with self._tx(write=True) as conn:
+            cur = conn.execute(
+                f"INSERT INTO eval_runs ({', '.join(self._RUN_COLS)}, hard_gates_json, passed)"
+                f" VALUES ({','.join('?' * (len(self._RUN_COLS) + 2))})",
+                (*(run[c] for c in self._RUN_COLS), json.dumps(run.get("hard_gates") or {}),
+                 int(bool(run["passed"]))),
+            )
+            run_id = int(cur.lastrowid)
+            conn.executemany(
+                "INSERT INTO eval_results (run_id, scenario_id, passed, scores_json, failures_json,"
+                " outcome_json) VALUES (?,?,?,?,?,?)",
+                [(run_id, r["scenario_id"], int(bool(r["passed"])), json.dumps(r.get("scores") or {}),
+                  json.dumps(r.get("failures") or []), json.dumps(r.get("outcome") or {}))
+                 for r in run.get("results") or []],
+            )
+        return run_id
+
+    @classmethod
+    def _eval_run(cls, r: sqlite3.Row) -> dict:
+        d = {"id": r["id"], **{c: r[c] for c in cls._RUN_COLS}}
+        d["hard_gates"] = json.loads(r["hard_gates_json"])
+        d["passed"] = bool(r["passed"])
+        return d
+
+    def list_eval_runs(self, limit: int = 50) -> list[dict]:
+        """Run summaries, newest first (no per-scenario results)."""
+        with self._tx() as conn:
+            rows = conn.execute("SELECT * FROM eval_runs ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
+        return [self._eval_run(r) for r in rows]
+
+    def get_eval_run(self, run_id: int) -> dict | None:
+        """One run with its results (scores, failures and outcome decoded), or None."""
+        with self._tx() as conn:
+            r = conn.execute("SELECT * FROM eval_runs WHERE id = ?", (int(run_id),)).fetchone()
+            if r is None:
+                return None
+            rows = conn.execute("SELECT * FROM eval_results WHERE run_id = ? ORDER BY id", (int(run_id),)).fetchall()
+        run = self._eval_run(r)
+        run["results"] = [{"scenario_id": x["scenario_id"], "passed": bool(x["passed"]),
+                           "scores": json.loads(x["scores_json"]), "failures": json.loads(x["failures_json"]),
+                           "outcome": json.loads(x["outcome_json"])} for x in rows]
+        return run
 
 
 # Mock policyholders. Labels map via _SEED_LABELS.

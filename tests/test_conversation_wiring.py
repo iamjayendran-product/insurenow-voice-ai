@@ -199,6 +199,6 @@ def test_hedge_does_not_cross_sentences_or_cover_amounts():
 
 def test_scenario_data_is_consistent():
     ids = [s.id for s in SCENARIOS]
-    assert len(ids) == len(set(ids)) and len(ids) == 11
+    assert len(ids) == len(set(ids)) and len(ids) >= 22
     for s in SCENARIOS:
         assert s.turns and s.expected_outcome in {"submitted", "not_submitted", "callback", "escalated"}
