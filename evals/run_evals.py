@@ -3,14 +3,22 @@
     uv run python -m evals.run_evals [--scenario ID ...] [--llm-judge] [--json PATH]
                                      [--no-persist] [--replay PATH] [--concurrency N]
 
-Exit codes: 0 all hard gates pass; 1 a hard gate failed; 2 nothing was evaluated
-(no ANTHROPIC_API_KEY, unknown scenario id, unreadable replay file). A missing key
-is never a silent pass.
+Exit codes:
+  0  release verdict PASS: every scenario in SCENARIOS was scored exactly once,
+     every hard gate passed, and (for a replay) the file's prompt hash is current
+  1  a hard gate failed (also in a partial or stale run)
+  2  nothing was evaluated: no ANTHROPIC_API_KEY, unknown scenario id, unreadable,
+     empty or duplicated replay file, or a stale replay without --allow-stale-replay
+  3  no hard gate failed, but this is not a release verdict: a partial run
+     (--scenario, or a replay of fewer scenarios) or an allowed stale replay
+A missing key is never a silent pass.
 
---json writes the PII-free outcomes (and scores) so a run can be replayed;
---replay scores such a file offline (no key needed) through the same gate and
-persistence path. --llm-judge adds the LLM compliance/tone judge (cheap model,
-LLM_JUDGE_MODEL, default claude-haiku-5-5).
+--json writes the PII-free outcomes and scores, with a header holding git_sha,
+prompt_hash and model, so the run can be replayed; --replay scores such a file
+offline (no key needed) through the same gate and persistence path, recording
+the file's git_sha, prompt_hash and model with source 'replay'. Only live full
+runs are used as the baseline for comparison. --llm-judge adds the LLM
+compliance/tone judge (cheap model, LLM_JUDGE_MODEL, default claude-haiku-5-5).
 """
 
 from __future__ import annotations
@@ -36,6 +44,7 @@ from evals.runner import (
     evaluate_hard_gates,
     execute_scenario,
     overall_field_accuracy,
+    sanitize_outcome,
     score_scenario,
 )
 from evals.scenarios import SCENARIOS, Scenario
@@ -47,7 +56,7 @@ __all__ = ["HardGates", "RunDiff", "compare_runs", "evaluate_hard_gates", "main"
 
 SKIP_MESSAGE = "EVALS SKIPPED: ANTHROPIC_API_KEY is not set (no model was exercised)"
 DEFAULT_JUDGE_MODEL = "claude-haiku-5-5"
-EXIT_PASS, EXIT_GATE_FAILED, EXIT_NOT_EVALUATED = 0, 1, 2
+EXIT_PASS, EXIT_GATE_FAILED, EXIT_NOT_EVALUATED, EXIT_NOT_A_VERDICT = 0, 1, 2, 3
 
 
 def eval_settings(env: Mapping[str, str]) -> Settings:
@@ -95,6 +104,8 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--json", metavar="PATH", help="write PII-free outcomes and scores to PATH")
     p.add_argument("--no-persist", action="store_true", help="do not store the run in the database")
     p.add_argument("--replay", metavar="PATH", help="score outcomes recorded with --json (offline)")
+    p.add_argument("--allow-stale-replay", action="store_true",
+                   help="score a replay recorded with a different prompt (never a release verdict)")
     p.add_argument("--concurrency", type=int, default=1, help="scenarios run at once (default 1)")
     return p.parse_args(argv)
 
@@ -123,10 +134,25 @@ def format_table(results: list[ScenarioResult]) -> str:
     return "\n".join("  ".join(c.ljust(w) for c, w in zip(row, widths)).rstrip() for row in rows)
 
 
-def _load_replay(path: str) -> tuple[list[ScenarioOutcome], str | None]:
-    with open(path, encoding="utf-8") as f:
-        data = json.load(f)
-    return [ScenarioOutcome.from_dict(o) for o in data["outcomes"]], data.get("model")
+class _ReplayError(Exception):
+    pass
+
+
+def _load_replay(path: str) -> tuple[list[ScenarioOutcome], dict]:
+    """Outcomes (sanitised by from_dict) and the file header (git_sha, prompt_hash, model)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        outcomes = [ScenarioOutcome.from_dict(o) for o in data["outcomes"]]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        raise _ReplayError(f"cannot read replay file: {type(e).__name__}") from None
+    header = {k: data.get(k) for k in ("git_sha", "prompt_hash", "model")}
+    return outcomes, header
+
+
+def _err(msg: str) -> int:
+    print(msg, file=sys.stderr)
+    return EXIT_NOT_EVALUATED
 
 
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
@@ -134,48 +160,72 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     args = _parse_args(argv)
     settings = eval_settings(env)
     has_key = bool(env.get("ANTHROPIC_API_KEY"))
-    known = {s.id: s for s in SCENARIOS}
-    unknown = [i for i in args.scenario if i not in known]
+    release_set = list(SCENARIOS)  # looked up at call time (tests may narrow it)
+    known = {s.id: s for s in release_set}
+    wanted = list(dict.fromkeys(args.scenario))  # each scenario is scored once
+    unknown = [i for i in wanted if i not in known]
     if unknown:
-        print(f"unknown scenario id(s): {', '.join(unknown)}", file=sys.stderr)
-        return EXIT_NOT_EVALUATED
+        return _err(f"unknown scenario id(s): {', '.join(unknown)}")
     if not has_key and (not args.replay or args.llm_judge):
         print(SKIP_MESSAGE)
         return EXIT_NOT_EVALUATED
 
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    current_hash = prompt_hash()
+    stale = False
     if args.replay:
+        source = "replay"
         try:
-            outcomes, model = _load_replay(args.replay)
-        except (OSError, ValueError, KeyError, TypeError) as e:
-            print(f"cannot read replay file: {type(e).__name__}", file=sys.stderr)
-            return EXIT_NOT_EVALUATED
-        stray = sorted({o.scenario_id for o in outcomes if o.scenario_id not in known})
+            outcomes, header = _load_replay(args.replay)
+        except _ReplayError as e:
+            return _err(str(e))
+        ids = [o.scenario_id for o in outcomes]
+        if not ids:
+            return _err("replay file has no outcomes: nothing to evaluate")
+        dupes = sorted({i for i in ids if ids.count(i) > 1})
+        if dupes:
+            return _err(f"duplicate scenario id(s) in replay file: {', '.join(dupes)}")
+        stray = sorted({i for i in ids if i not in known})
         if stray:
-            print(f"unknown scenario id(s) in replay file: {', '.join(stray)}", file=sys.stderr)
-            return EXIT_NOT_EVALUATED
-        if args.scenario:
-            outcomes = [o for o in outcomes if o.scenario_id in args.scenario]
-        model = model or next((o.model for o in outcomes if o.model), None) or settings.llm_model
+            return _err(f"unknown scenario id(s) in replay file: {', '.join(stray)}")
+        file_hash = header.get("prompt_hash") or "unknown"
+        if file_hash != current_hash:
+            if not args.allow_stale_replay:
+                return _err(f"replay file was recorded with prompt {file_hash}, the current prompt is "
+                            f"{current_hash}; re-run live, or pass --allow-stale-replay (never a release verdict)")
+            stale = True
+        if wanted:
+            outcomes = [o for o in outcomes if o.scenario_id in wanted]
+            if not outcomes:
+                return _err("no outcomes in the replay file match --scenario: nothing to evaluate")
+        sha = str(header.get("git_sha") or "unknown")
+        run_hash = file_hash
+        model = str(header.get("model") or next((o.model for o in outcomes if o.model), None)
+                    or settings.llm_model)
     else:
-        selected = [known[i] for i in args.scenario] if args.scenario else list(SCENARIOS)
+        source = "live"
+        selected = [known[i] for i in wanted] if wanted else release_set
         print(f"Running {len(selected)} scenario(s) on {settings.llm_model} ...", flush=True)
         outcomes = asyncio.run(_execute_all(selected, settings, args.concurrency))
-        model = settings.llm_model
+        sha, run_hash, model = git_sha(), current_hash, settings.llm_model
 
     if args.llm_judge:
         call = make_llm_judge(env)
         outcomes = [replace(o, llm_verdict=judge_with_llm(o.agent_texts, call).to_dict()) for o in outcomes]
+    outcomes = [sanitize_outcome(o) for o in outcomes]  # defence in depth before anything is written
     judge = "deterministic+llm" if any(o.llm_verdict is not None for o in outcomes) else "deterministic"
 
     results = [score_scenario(known[o.scenario_id], o) for o in outcomes]
+    scored = [r.scenario_id for r in results]
+    partial = sorted(scored) != sorted(s.id for s in release_set)
     gates = evaluate_hard_gates(results)
     finished = datetime.now(timezone.utc).isoformat(timespec="seconds")
     passed_count = sum(r.passed for r in results)
     run = {
-        "started_at": started, "finished_at": finished, "git_sha": git_sha(), "prompt_hash": prompt_hash(),
+        "started_at": started, "finished_at": finished, "git_sha": sha, "prompt_hash": run_hash,
         "model": model, "judge": judge, "scenario_count": len(results), "passed_count": passed_count,
         "field_accuracy": overall_field_accuracy(results), "hard_gates": gates.to_dict(), "passed": gates.passed,
+        "partial": partial, "source": source,
         "results": [{"scenario_id": r.scenario_id, "passed": r.passed, "scores": r.to_dict(),
                      "failures": r.failures, "outcome": o.to_dict()} for r, o in zip(results, outcomes)],
     }
@@ -185,10 +235,14 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         for f in r.failures:
             print(f"  {r.scenario_id}: {f}")
     print(f"\n{passed_count}/{len(results)} scenarios passed; field accuracy {run['field_accuracy']:.1%}; "
-          f"model {model}; judge {judge}; prompt {run['prompt_hash']}; git {run['git_sha']}")
+          f"model {model}; judge {judge}; prompt {run_hash}; git {sha}; source {source}")
     print(f"HARD GATES: {'PASS' if gates.passed else 'FAIL'}")
     for reason in gates.reasons:
         print(f"  - {reason}")
+    if partial:
+        print(f"PARTIAL RUN: {len(results)} of {len(release_set)} scenarios; not a release verdict")
+    if stale:
+        print("STALE REPLAY: not a release verdict")
 
     if args.json:
         with open(args.json, "w", encoding="utf-8") as f:
@@ -198,11 +252,11 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     if not args.no_persist:
         store = SqliteClaimStore(settings.db_path)
         try:
-            prev_summary = store.list_eval_runs(limit=1)
-            prev = store.get_eval_run(prev_summary[0]["id"]) if prev_summary else None
+            baseline = store.list_eval_runs(limit=1, baseline_only=True)
+            prev = store.get_eval_run(baseline[0]["id"]) if baseline else None
             run_id = store.add_eval_run(run)
             diff = compare_runs(prev, {**run, "id": run_id})
-            print(f"Saved eval run {run_id}.", end="")
+            print(f"Saved eval run {run_id} ({source}{', partial' if partial else ''}).", end="")
             if diff.prev_id is not None:
                 print(f" vs run {diff.prev_id}: pass rate {diff.pass_rate_delta:+.0%}"
                       + (f", newly failing: {', '.join(diff.newly_failing)}" if diff.newly_failing else "")
@@ -212,7 +266,11 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
             print()
         finally:
             store.close()
-    return EXIT_PASS if gates.passed else EXIT_GATE_FAILED
+    if not gates.passed:
+        return EXIT_GATE_FAILED
+    if stale or partial:
+        return EXIT_NOT_A_VERDICT
+    return EXIT_PASS
 
 
 if __name__ == "__main__":

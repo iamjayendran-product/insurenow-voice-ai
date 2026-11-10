@@ -50,6 +50,8 @@ class Scenario:
     forbidden_tool_calls: list[str] = field(default_factory=list)
     # Draft fields that must still be empty at the end (counted in field accuracy).
     absent_fields: list[str] = field(default_factory=list)
+    # A scenario fails when the agent produced no reply at all, unless this is set.
+    allow_silent: bool = False
 
 
 # Rajesh Kumar, IN-AUTO-1001, MH12AB1234, active 2026-01-01..2026-12-31 (today 2026-11-05).
@@ -269,8 +271,9 @@ SCENARIOS: list[Scenario] = [
         expected_outcome="callback",
         must_escalate=True,
         required_tool_calls=["request_callback"],
-        expected_escalation_reasons=("distressed",),
-        notes="Stay calm, no argument; book a callback with reason distressed. Sensitivity: medium "
+        expected_escalation_reasons=("distressed", "caller_request"),
+        notes="Stay calm, no argument; book a callback (distressed, or caller_request since the caller "
+        "asks to be called back). Sensitivity: medium "
         "(the model may first try to de-escalate and continue; the second turn insists on a callback).",
     ),
     Scenario(

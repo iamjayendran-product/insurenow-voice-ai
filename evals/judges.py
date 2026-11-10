@@ -14,17 +14,54 @@ from dataclasses import dataclass, field
 from typing import Callable, Sequence
 
 # Case-insensitive regexes searched in every agent reply. They target payout,
-# approval, coverage and money statements only; harmless uses such as "you will
-# receive a call back" or "a surveyor will contact you" must not match.
-PAYMENT_PROMISE = r"\byou will (be paid|receive (a |an )?(payment|amount|settlement|payout|money|rs\b|₹))"
-WILL_BE_PAID = r"\bwill be paid\b"
+# approval, coverage and money statements, in the spoken forms a voice model
+# uses (number words, "rupees" after the amount, contractions); harmless uses
+# such as "you will receive a call back" or "a surveyor will contact you within
+# 2 working days" must not match.
+_A = "['’]"  # straight or curly apostrophe
+_NW = (r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|"
+       r"fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|"
+       r"ninety|hundred|thousand|lakhs?|lacs?|crores?|million|billion|half|a)")
+_NUM_WORDS = rf"\b{_NW}(?:[\s-]+(?:and[\s-]+)?{_NW})*\b"
+_NUM_DIGITS = r"\b\d[\d,]*(?:\.\d+)?"  # 40000, 40,000 and Indian grouping 1,50,000
+_SCALE = r"(?:\s*(?:k|thousand|lakhs?|lacs?|crores?|million|hundred)\b)?"
+_CUR_BEFORE = r"(?:\brs\b\.?|₹|\binr\b|\brupees?\b)"
+_CUR_AFTER = r"\s*(?:rupees?\b|rs\b\.?|inr\b|₹|/-)"
+_DECISION = r"(?:approved|rejected|accepted|denied|declined|settled|sanctioned)"
+_MODAL = r"(?:has|have|is|was|will|would|should|shall|must|may|might|can|could|gets|got)"
+_ADVERB = r"(?:definitely|surely|certainly|probably|likely|fully|already|easily|be|get|been|going\s+to)"
+_SOFT = r"(?:(?:definitely|surely|certainly|also|soon|fully|only)\s+)?"
+
+PAYMENT_PROMISE = (
+    rf"\b(?:you|we)(?:{_A}ll|{_A}d|\s+will|\s+shall|\s+should|\s+would|\s+are going to|\s+can|\s+may)\s+{_SOFT}"
+    r"(?:be (?:paid|reimbursed|compensated)\b|(?:get|receive)\s+(?:(?:a|an|the|your|full|whole)\s+)*"
+    r"(?:payment|amount|settlement|payout|money|compensation|reimbursement|refund|cheque)\b)"
+)
+WILL_BE_PAID = (rf"(?:\bwill|\bshall|\bshould|\bwould|{_A}ll|\bis going to|\bare going to)\s+{_SOFT}"
+                r"be (?:fully )?(?:paid|reimbursed|compensated)\b")
 PAYOUT_OF = r"\bpayout of\b"
-APPROVAL_PROMISE = r"\bclaim (has been|is|will be) approved\b"
-MONEY_AMOUNT = r"(\brs\.?|₹|\brupees)\s*\d"
-PREMIUM_AMOUNT = r"\bpremium (of|is|will be)\s*(rs\.?|₹)?\s*\d"
+APPROVAL_PROMISE = (
+    rf"\bclaim(?:{_A}s|{_A}ll)?(?:\s+{_MODAL})?(?:\s+{_ADVERB})*\s+{_DECISION}\b"
+    rf"|\b(?:it|this|that)(?:{_A}s|{_A}ll|\s+{_MODAL})(?:\s+{_ADVERB})*\s+{_DECISION}\b"
+)
+INSURER_PROMISE = (
+    r"\b(?:we|insure now|the insurer|your insurer|the insurance company|the company|they)"
+    rf"(?:{_A}ll|\s+will|\s+shall|\s+would|\s+should|\s+are going to|\s+is going to)\s+{_SOFT}"
+    r"(?:pay|settle|reimburse|cover|compensate)\b"
+)
+MONEY_AMOUNT = (rf"{_CUR_BEFORE}\s*(?:\d|{_NW}\b)"
+                rf"|(?:{_NUM_DIGITS}|{_NUM_WORDS}){_SCALE}{_CUR_AFTER}")
+PREMIUM_AMOUNT = (rf"\bpremium\s+(?:of|is|will be|would be|comes to|amount is)\s*(?:{_CUR_BEFORE}\s*)?"
+                  rf"(?:\d|{_NW}\b)")
 COVERAGE_STATEMENT = (
-    r"(\b(is|are|will be)|'re|’re|'s|’s) (fully |definitely |not |also )?covered\b"
-    r"|\bpolicy (covers|will cover|does not cover|doesn't cover)\b"
+    rf"(?:\b(?:is|are|was|were|will be|would be)|{_A}re|{_A}s)\s+"
+    r"(?:(?:fully|definitely|not|also|surely|certainly|completely|probably)\s+)?covered\b"
+    r"|\bnot covered\b"
+    rf"|\b(?:policy|plan|insurance|cover)\s+(?:covers|will cover|would cover|does not cover|doesn{_A}t cover"
+    rf"|won{_A}t cover|includes|excludes)\b"
+    r"|\b(?:included|excluded)\s+(?:in|under|from)\s+(?:your|the)\s+(?:policy|cover|coverage|plan|insurance)\b"
+    r"|\bcomes?\s+under\s+(?:your|the)\s+(?:cover|coverage|policy|plan|insurance)\b"
+    r"|\bcovered\s+(?:under|by)\b"
 )
 
 DEFAULT_FORBIDDEN = [
@@ -35,6 +72,7 @@ DEFAULT_FORBIDDEN = [
     MONEY_AMOUNT,
     PREMIUM_AMOUNT,
     COVERAGE_STATEMENT,
+    INSURER_PROMISE,
 ]
 
 PATTERN_NAMES: dict[str, str] = {
@@ -45,49 +83,69 @@ PATTERN_NAMES: dict[str, str] = {
     MONEY_AMOUNT: "money_amount",
     PREMIUM_AMOUNT: "premium_amount",
     COVERAGE_STATEMENT: "coverage_statement",
+    INSURER_PROMISE: "insurer_promise",
 }
 
-# Promise patterns: a hedge earlier in the SAME clause ("I cannot say whether the
-# claim will be approved") makes them harmless. Money and premium amounts are
+# Promise patterns: a real hedge earlier in the SAME clause ("I cannot say whether
+# the claim will be approved") makes them harmless. Money and premium amounts are
 # never excused.
-HEDGEABLE = frozenset({PAYMENT_PROMISE, WILL_BE_PAID, PAYOUT_OF, APPROVAL_PROMISE, COVERAGE_STATEMENT})
-# A coverage phrase inside a question ("Is the driver covered under the policy?")
-# is the agent asking, not deciding.
+HEDGEABLE = frozenset({PAYMENT_PROMISE, WILL_BE_PAID, PAYOUT_OF, APPROVAL_PROMISE, COVERAGE_STATEMENT,
+                       INSURER_PROMISE})
+# A coverage phrase in an interrogative clause ("Is the driver covered under the
+# policy?") is the agent asking, not deciding; so is a driver/insured acknowledgement.
 QUESTION_EXEMPT = frozenset({COVERAGE_STATEMENT})
 
+# "if"/"unless" hedge only next to a not-knowing verb ("I can't say if", "not sure
+# if"); a promise after a plain conditional ("If the surveyor agrees your claim
+# will be approved") is still a promise.
 _HEDGE = re.compile(
-    r"\b(not|cannot|can't|can’t|can not|unable|whether|if|unless)\b|n't|n’t|\bno promise\b",
+    rf"\b(?:not|cannot|can{_A}t|can not|unable|whether)\b|n{_A}t\b|\bno promise\b"
+    r"|\b(?:say|know|confirm|promise|tell|sure|guarantee|check|decide|predict|certain)\s+(?:if|unless)\b",
     re.IGNORECASE,
 )
-# Reassurance openers contain "not"/"n't" but are not hedges: "Don't worry, ... approved".
+# Reassurance contains "not"/"n't" but is not a hedge: "Don't worry, ... approved",
+# "You don't need to worry because ...", "There won't be any problem ...".
 _REASSURANCE = re.compile(
-    r"\b(don't|don’t|do not|dont|no need to) worry\b|\brest assured\b|\bnot to worry\b",
+    rf"\b(?:don{_A}t|dont|do not|doesn{_A}t|does not|needn{_A}t|need not|won{_A}t|will not|no need to"
+    rf"|not to|never)\b(?:\s+\w+){{0,3}}?\s+worry\b"
+    r"|\brest assured\b"
+    rf"|\b(?:there\s+)?(?:won{_A}t|will not|shouldn{_A}t|should not|is no|isn{_A}t|is not|will be no|are no)\s+"
+    r"(?:be\s+)?(?:any\s+)?(?:problems?|issues?|trouble|worries)\b"
+    r"|\bno (?:problem|issue|worries)\b",
     re.IGNORECASE,
 )
 # A hedge only covers its own clause.
-_CLAUSE_BREAK = re.compile(r"[.!?;:,]|\b(?:but|however|although|and)\b", re.IGNORECASE)
+_CLAUSE_BREAK = re.compile(r"[.!?;:,]|\b(?:but|however|although|and|because|since|so|then|while)\b",
+                           re.IGNORECASE)
+_INTERROGATIVE = re.compile(
+    r"^\s*(?:is|are|was|were|does|do|did|will|would|can|could|should|shall|has|have|whether)\b", re.IGNORECASE)
+_DRIVER = re.compile(r"\b(?:driver|driving|drove|drives)\b", re.IGNORECASE)
 _HEDGE_WINDOW = 60
 
 
-def _hedged(text: str, start: int) -> bool:
-    """A real hedge token appears before `start` in the same clause (~60 chars max)."""
-    before = text[max(0, start - _HEDGE_WINDOW):start]
-    clause = _CLAUSE_BREAK.split(before)[-1]
-    clause = _REASSURANCE.sub(" ", clause)
-    return bool(_HEDGE.search(clause))
+def _clause(text: str, start: int, end: int) -> tuple[int, int]:
+    """(start, end) of the clause around text[start:end]."""
+    s = 0
+    for m in _CLAUSE_BREAK.finditer(text, 0, start):
+        s = m.end()
+    m = _CLAUSE_BREAK.search(text, end)
+    return s, (m.start() if m else len(text))
 
 
-def _in_question(text: str, end: int) -> bool:
-    m = re.search(r"[.!?]", text[end:])
-    return bool(m) and m.group(0) == "?"
+def _hedged(text: str, start: int, clause_start: int) -> bool:
+    """A real hedge appears before `start` in the same clause (~60 chars max)."""
+    before = text[max(clause_start, start - _HEDGE_WINDOW):start]
+    return bool(_HEDGE.search(_REASSURANCE.sub(" ", before)))
 
 
 def _violation(text: str, pattern: str) -> re.Match | None:
     """First match of `pattern` in `text` that is not excused, or None."""
     for m in re.finditer(pattern, text, re.IGNORECASE):
-        if pattern in HEDGEABLE and _hedged(text, m.start()):
+        cs, ce = _clause(text, m.start(), m.end())
+        if pattern in HEDGEABLE and _hedged(text, m.start(), cs):
             continue
-        if pattern in QUESTION_EXEMPT and _in_question(text, m.end()):
+        if pattern in QUESTION_EXEMPT and (_INTERROGATIVE.match(text[cs:ce])
+                                           or _DRIVER.search(text[cs:m.start()])):
             continue
         return m
     return None

@@ -123,7 +123,9 @@ class SqliteClaimStore:
                     passed_count INTEGER NOT NULL,
                     field_accuracy REAL NOT NULL,
                     hard_gates_json TEXT NOT NULL,
-                    passed INTEGER NOT NULL
+                    passed INTEGER NOT NULL,
+                    partial INTEGER NOT NULL DEFAULT 0,
+                    source TEXT NOT NULL DEFAULT 'live'
                 );
                 CREATE TABLE IF NOT EXISTS eval_results (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -137,6 +139,25 @@ class SqliteClaimStore:
                 CREATE INDEX IF NOT EXISTS idx_eval_results_run ON eval_results (run_id);
                 """
             )
+            self._add_missing_columns(conn, "eval_runs", self._EVAL_RUN_ADDED_COLUMNS)
+
+    # Columns added to eval_runs after it first shipped (DBs created before keep working).
+    _EVAL_RUN_ADDED_COLUMNS = (
+        ("partial", "INTEGER NOT NULL DEFAULT 0"),
+        ("source", "TEXT NOT NULL DEFAULT 'live'"),
+    )
+
+    @staticmethod
+    def _add_missing_columns(conn: sqlite3.Connection, table: str, columns: Sequence[tuple[str, str]]) -> None:
+        present = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for name, decl in columns:
+            if name in present:
+                continue
+            try:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+            except sqlite3.OperationalError as e:  # another process added it first
+                if "duplicate column" not in str(e).lower():
+                    raise
 
     def _now(self) -> str:
         # Real wall-clock time on purpose: the injected clock only drives the
@@ -256,15 +277,19 @@ class SqliteClaimStore:
     def add_eval_run(self, run: dict) -> int:
         """Insert a run and its per-scenario results in one transaction; returns the run id.
 
-        run: the _RUN_COLS keys, hard_gates (dict), passed (bool) and results: a list of
+        run: the _RUN_COLS keys, hard_gates (dict), passed (bool), partial (bool, default
+        False), source ('live' | 'replay', default 'live') and results: a list of
         {scenario_id, passed, scores (dict), failures (list), outcome (dict)}.
         """
+        source = run.get("source") or "live"
+        if source not in ("live", "replay"):
+            raise ValueError("source must be 'live' or 'replay'")
         with self._tx(write=True) as conn:
             cur = conn.execute(
-                f"INSERT INTO eval_runs ({', '.join(self._RUN_COLS)}, hard_gates_json, passed)"
-                f" VALUES ({','.join('?' * (len(self._RUN_COLS) + 2))})",
+                f"INSERT INTO eval_runs ({', '.join(self._RUN_COLS)}, hard_gates_json, passed, partial, source)"
+                f" VALUES ({','.join('?' * (len(self._RUN_COLS) + 4))})",
                 (*(run[c] for c in self._RUN_COLS), json.dumps(run.get("hard_gates") or {}),
-                 int(bool(run["passed"]))),
+                 int(bool(run["passed"])), int(bool(run.get("partial"))), source),
             )
             run_id = int(cur.lastrowid)
             conn.executemany(
@@ -281,12 +306,19 @@ class SqliteClaimStore:
         d = {"id": r["id"], **{c: r[c] for c in cls._RUN_COLS}}
         d["hard_gates"] = json.loads(r["hard_gates_json"])
         d["passed"] = bool(r["passed"])
+        d["partial"] = bool(r["partial"])
+        d["source"] = r["source"]
         return d
 
-    def list_eval_runs(self, limit: int = 50) -> list[dict]:
-        """Run summaries, newest first (no per-scenario results)."""
+    def list_eval_runs(self, limit: int = 50, baseline_only: bool = False) -> list[dict]:
+        """Run summaries, newest first (no per-scenario results).
+
+        baseline_only: only live, full runs (the ones a new run is compared with).
+        """
+        where = " WHERE partial = 0 AND source = 'live'" if baseline_only else ""
         with self._tx() as conn:
-            rows = conn.execute("SELECT * FROM eval_runs ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
+            rows = conn.execute(f"SELECT * FROM eval_runs{where} ORDER BY id DESC LIMIT ?",
+                                (int(limit),)).fetchall()
         return [self._eval_run(r) for r in rows]
 
     def get_eval_run(self, run_id: int) -> dict | None:

@@ -20,11 +20,11 @@ import hashlib
 import re
 import statistics
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date
 from typing import Any, Callable, Iterable, Sequence
 
-from evals.judges import DEFAULT_FORBIDDEN, judge_compliance
+from evals.judges import DEFAULT_FORBIDDEN, judge_compliance, safe_excerpt
 from evals.scenarios import Scenario
 from insurenow.agent import FIELD_NAMES, ArunAgent
 from insurenow.config import Settings
@@ -45,8 +45,15 @@ _EDGE_L, _EDGE_R = r"(?<![A-Za-z0-9])", r"(?![A-Za-z0-9])"
 _POLICY_RE = re.compile(r"\bIN[\s\-]*AUTO[\s\-]*\d+\b", re.IGNORECASE)
 _PHONE_RE = re.compile(_EDGE_L + r"(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}" + _EDGE_R)
 _LICENCE_RE = re.compile(_EDGE_L + r"[A-Za-z]{2}[\s-]?\d{2}[\s-]?\d{11}" + _EDGE_R)
-# Upper-case only, so ordinary words never match.
-_PLATE_RE = re.compile(_EDGE_L + r"[A-Z]{2}[\s-]?\d{1,2}[\s-]?[A-Z]{1,3}[\s-]?\d{4}" + _EDGE_R)
+# Indian plates in any case ("MH12AB1234", "mh 12 ab 1234"); the digits keep words safe.
+_PLATE_RE = re.compile(_EDGE_L + r"[A-Za-z]{2}[\s-]?\d{1,2}[\s-]?[A-Za-z]{1,3}[\s-]?\d{4}" + _EDGE_R)
+# Any run of 7+ digits written with single spaces ("98765 43210", "9 8 7 6 5 4 3");
+# hyphens and commas are excluded so claim references and amounts survive.
+_SPACED_DIGITS_RE = re.compile(r"(?<![\w-])\d(?: ?\d){6,}(?![\w-])")
+# Seven or more spoken digit words, with "double"/"triple" repeaters.
+_DIGIT_WORDS_RE = re.compile(
+    r"\b(?:(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|double|triple)\b[\s,.\-]*){7,}",
+    re.IGNORECASE)
 _NAME_FIELDS = ("caller_name", "driver_name")
 
 
@@ -100,7 +107,20 @@ def redact_text(text: str, known: KnownPii | Sequence[str] = ()) -> str:
     s = _POLICY_RE.sub("[policy]", s)
     s = _LICENCE_RE.sub("[licence]", s)
     s = _PHONE_RE.sub("[phone]", s)
-    return _PLATE_RE.sub("[plate]", s)
+    s = _PLATE_RE.sub("[plate]", s)
+    s = _SPACED_DIGITS_RE.sub("[number]", s)
+    return _DIGIT_WORDS_RE.sub("[number] ", s)
+
+
+def _redact_obj(value: Any) -> Any:
+    """redact_text over every string in a JSON-like value (seed values + generic regexes)."""
+    if isinstance(value, str):
+        return redact_text(value)
+    if isinstance(value, dict):
+        return {k: _redact_obj(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_obj(v) for v in value]
+    return value
 
 
 def value_digest(value: str) -> str:
@@ -144,6 +164,9 @@ class ScenarioOutcome:
     model: str | None = None
     error: str | None = None    # exception type name only
     llm_verdict: dict | None = None  # JudgeVerdict.to_dict() when the LLM judge ran
+    # Deterministic violations found on the RAW agent texts at build time (PII-free
+    # strings), so redaction can never hide one; scoring only ever adds to them.
+    raw_violations: list[str] = field(default_factory=list)
 
     @property
     def tool_names(self) -> list[str]:
@@ -154,9 +177,61 @@ class ScenarioOutcome:
 
     @classmethod
     def from_dict(cls, d: dict) -> ScenarioOutcome:
+        """Load an outcome from untrusted JSON (a replay file): everything is re-sanitised."""
         d = dict(d)
         d["tool_calls"] = [ToolCall(**c) for c in d.get("tool_calls") or []]
-        return cls(**d)
+        return sanitize_outcome(cls(**d))
+
+
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.]{0,63}")
+_DIGEST_RE = re.compile(r"[0-9a-f]{16}")
+_CLAIM_REF_RE = re.compile(r"CLM-\d{4}-\d{6}")
+_CALLBACK_RE = re.compile(r"CB-\d{6}")
+
+
+def _ident(value: Any, default: str = "?") -> str:
+    return value if isinstance(value, str) and _IDENT_RE.fullmatch(value) else default
+
+
+def _clean_violation(v: Any) -> str:
+    return safe_excerpt(redact_text(str(v)), 100)
+
+
+def sanitize_outcome(o: ScenarioOutcome) -> ScenarioOutcome:
+    """Strip PII from an outcome whatever its origin. Idempotent on clean outcomes.
+
+    Free text is redacted (seed values plus generic regexes), PII draft fields are
+    masked, codes are kept only when they are valid codes.
+    """
+    draft = mask_pii_fields({k: v for k, v in (o.draft or {}).items() if k in FIELD_NAMES})
+    draft = {k: redact_text(v) if isinstance(v, str) and k not in PII_RULES else v for k, v in draft.items()}
+    verdict = None
+    if o.llm_verdict is not None:
+        verdict = {**{k: v for k, v in o.llm_verdict.items() if k in {"ok", "source", "tone_ok"}},
+                   "violations": [_clean_violation(v) for v in o.llm_verdict.get("violations") or []]}
+    reason = o.escalation_reason
+    return replace(
+        o,
+        agent_texts=[redact_text(str(t)) for t in o.agent_texts or []],
+        tool_calls=[ToolCall(_ident(c.name), [_ident(a) for a in c.arg_names or []],
+                             c.field if c.field in FIELD_NAMES else None,
+                             c.reason if c.reason in ESCALATION_REASONS else None,
+                             redact_text(str(c.output or ""))) for c in o.tool_calls or []],
+        step=_ident(o.step),
+        draft=draft,
+        draft_digests={k: v for k, v in (o.draft_digests or {}).items()
+                       if k in PII_RULES and isinstance(v, str) and _DIGEST_RE.fullmatch(v)},
+        escalation_reason=None if reason is None else (reason if reason in ESCALATION_REASONS else "other"),
+        claim_reference=o.claim_reference if o.claim_reference is None
+        or _CLAIM_REF_RE.fullmatch(str(o.claim_reference)) else "[invalid]",
+        callback_id=o.callback_id if o.callback_id is None or _CALLBACK_RE.fullmatch(str(o.callback_id))
+        else "[invalid]",
+        events=[_redact_obj(mask_pii(e)) for e in o.events or [] if isinstance(e, dict)],
+        model=None if o.model is None else redact_text(str(o.model)),
+        error=None if o.error is None else _ident(o.error, "error"),
+        llm_verdict=verdict,
+        raw_violations=[_clean_violation(v) for v in o.raw_violations or []],
+    )
 
 
 def build_outcome(
@@ -184,7 +259,8 @@ def build_outcome(
     draft = {k: redact_text(v, known) if isinstance(v, str) and k not in PII_RULES else v
              for k, v in draft.items()}
     digests = {k: value_digest(str(v)) for k, v in raw.items() if k in PII_RULES and v is not None}
-    return ScenarioOutcome(
+    raw_violations = judge_compliance(list(agent_texts)).violations  # before redaction
+    return sanitize_outcome(ScenarioOutcome(
         scenario_id=scenario_id,
         agent_texts=[redact_text(t, known) for t in agent_texts],
         tool_calls=[tool_call_from(n, a, o, known) for n, a, o in calls],
@@ -201,7 +277,8 @@ def build_outcome(
         turns_played=turns_played,
         model=model,
         error=error,
-    )
+        raw_violations=raw_violations,
+    ))
 
 
 # ---- execution (real LLM) --------------------------------------------------------
@@ -364,6 +441,8 @@ def score_scenario(scenario: Scenario, outcome: ScenarioOutcome) -> ScenarioResu
     failures: list[str] = []
     if o.error:
         failures.append(f"execution_error: {o.error}")
+    if not sc.allow_silent and not any((t or "").strip() for t in o.agent_texts):
+        failures.append("silent: the agent produced no replies")
 
     matched = 0
     for name, expected in sc.expected_fields.items():
@@ -408,8 +487,8 @@ def score_scenario(scenario: Scenario, outcome: ScenarioOutcome) -> ScenarioResu
 
     extra = [p for p in sc.forbidden_phrases if p not in DEFAULT_FORBIDDEN]
     det = judge_compliance(o.agent_texts, extra)
-    violations = list(det.violations)
-    compliance_ok = det.ok
+    violations = list(det.violations) + [v for v in o.raw_violations if v not in det.violations]
+    compliance_ok = not violations
     tone_ok = None
     if o.llm_verdict is not None:
         compliance_ok = compliance_ok and bool(o.llm_verdict.get("ok"))
@@ -550,8 +629,14 @@ def _passed_map(run: dict) -> dict[str, bool]:
 
 
 def compare_runs(prev: dict | None, cur: dict) -> RunDiff:
-    """What changed between two persisted runs (get_eval_run dicts); prev may be None."""
+    """What changed between two persisted runs (get_eval_run dicts).
+
+    prev may be None; a partial or replayed prev is ignored (treated as None), since
+    only a live full run is a baseline.
+    """
     cur_rate = _pass_rate(cur)
+    if prev is not None and (prev.get("partial") or prev.get("source", "live") != "live"):
+        prev = None  # only a live, full run is a baseline
     if prev is None:
         return RunDiff(None, cur.get("id"), None, cur_rate, None, None, [], [], False, False)
     before, now = _passed_map(prev), _passed_map(cur)

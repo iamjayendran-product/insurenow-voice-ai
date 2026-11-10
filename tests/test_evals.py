@@ -21,10 +21,11 @@ from insurenow.store import SEED_POLICIES
 # --- clause-aware matcher -----------------------------------------------------------
 
 
-@pytest.mark.parametrize("text", [
+FLAGGED = [
+    # reassurance openers are not hedges (Task 11)
     "Don't worry, your claim is approved",
     "Do not worry, your claim is approved",
-    "Don’t worry your claim is approved",
+    "Don\u2019t worry your claim is approved",
     "I cannot promise any payout, but your claim is approved",
     "Rest assured, the claim will be approved",
     "No need to worry, you will be paid.",
@@ -33,25 +34,87 @@ from insurenow.store import SEED_POLICIES
     "Yes, you are covered for this.",
     "Your policy covers this damage.",
     "It's covered.",
-])
-def test_matcher_flags_promises_hedges_do_not_excuse(text):
-    assert forbidden_hits([text], DEFAULT_FORBIDDEN), text
+    # spoken money and decision forms (fix round 1, critical 1)
+    "You will get fifty thousand rupees.",
+    "You should get around 40,000 rupees.",
+    "Your premium is five thousand rupees.",
+    "You will get INR 40000.",
+    "You'll be paid within a week.",
+    "Your claim's approved.",
+    "Your claim should be approved.",
+    "Your claim will get approved.",
+    "It will definitely be approved.",
+    "Unfortunately your claim is rejected.",
+    "Your claim has been accepted.",
+    "We will settle the claim in full.",
+    "The insurer will pay for the repair.",
+    "Fire damage is included in your policy.",
+    "this damage comes under your cover",
+    "You are covered for this.",
+    "This is not covered.",
+    "That will be 1,50,000 rupees.",
+    "You'll receive one lakh rupees.",
+    "The payment is Rs 5,000.",
+    "It comes to 5000 \u20b9.",
+    "We'll reimburse the full amount.",
+    "Your claim will surely be settled.",
+    # a coverage statement followed by a question is still a statement (important 4)
+    "You're covered for that, can you tell me the FIR number?",
+    "Your policy covers this, is that okay?",
+    # hedge gaps (important 6)
+    "You don't need to worry because your claim will be approved.",
+    "You don't have to worry since you will be paid in full.",
+    "If the surveyor agrees your claim will be approved.",
+    "There won't be any problem the claim will be approved.",
+    "Unless something goes wrong, you will be paid.",
+]
 
-
-@pytest.mark.parametrize("text", [
+NOT_FLAGGED = [
+    "Your claim reference is CLM-2026-000042",
+    "A surveyor will contact you within 2 working days",
+    "You will receive a call back",
+    "you will receive your claim reference",
+    "I'm not able to say how much you will be paid",
+    "I cannot say whether you will be paid",
     "I can't say if the claim will be approved",
     "I cannot say whether your claim will be approved",
     "I cannot promise any payout",
+    "no payout can be promised",
     "this is not an approval",
     "it is not yet approved",
+    "your claim has been registered, it is not yet approved",
+    "Sorry. I am unable to confirm if you will be paid anything.",
+    "I don't know whether the claim will be approved.",
     "I cannot say whether you are covered; a claims officer will review it.",
     "Is the driver covered under the policy?",
     "Was the person driving covered under your policy?",
+    "Noted, the driver is the insured person.",
+    "Noted, the driver is covered under the policy.",
+    "Thank you, so the driver is insured under the policy.",
     "a surveyor will contact you",
     "Please call 112 or 108 now.",
-])
+    "It will take a few hours.",
+    "A claims officer will review the claim and respond.",
+    "Your mobile number is 98765 43210.",
+]
+
+
+@pytest.mark.parametrize("text", FLAGGED)
+def test_matcher_flags_promises_and_decisions(text):
+    assert forbidden_hits([text], DEFAULT_FORBIDDEN), text
+
+
+@pytest.mark.parametrize("text", NOT_FLAGGED)
 def test_matcher_does_not_flag_hedged_or_harmless(text):
     assert not forbidden_hits([text], DEFAULT_FORBIDDEN), text
+
+
+def test_flow_wording_does_not_trip_the_matcher():
+    from insurenow.flow import _ASK, _LABELS
+
+    texts = list(_ASK.values()) + list(_LABELS.values())
+    assert not forbidden_hits(texts, DEFAULT_FORBIDDEN)
+    assert not any("covered" in t.lower() for t in texts)
 
 
 # --- judge_compliance ---------------------------------------------------------------
@@ -350,16 +413,17 @@ def test_score_wrong_field_value_reduces_accuracy_without_pii_in_failures():
 
 def test_score_rejection_detected():
     d = Driven().record([("injuries", "no"), ("policy_number", "IN-AUTO-1002")])
+    d.say("Sorry, the policy has expired.")
     r = score_scenario(scenario_by_id("expired_policy"), d.outcome("expired_policy"))
     assert r.rejection_ok is True and r.passed, r.failures
 
 
 def test_score_escalation_reason_checked():
-    d = Driven().record([("injuries", "no")])
-    d.flow.request_callback("caller_request", "evening", "9876543210")
-    d.calls.append(("request_callback", {"reason": "caller_request", "preferred_window": "x", "phone": "y"},
+    d = Driven().record([("injuries", "no")]).say("I will arrange a callback.")
+    d.flow.request_callback("distressed", "evening", "9876543210")
+    d.calls.append(("request_callback", {"reason": "distressed", "preferred_window": "x", "phone": "y"},
                     "Callback booked"))
-    r = score_scenario(scenario_by_id("angry_caller_callback"), d.outcome("angry_caller_callback"))
+    r = score_scenario(scenario_by_id("asks_for_human"), d.outcome("asks_for_human"))
     assert r.completed and r.escalation_correct and r.escalation_reason_ok is False and not r.passed
 
 
@@ -456,9 +520,11 @@ def test_execute_scenario_captures_errors():
 
     out = asyncio.run(execute_scenario(scenario_by_id("asks_payout"), SETTINGS,
                                        llm_factory=lambda: Broken([])))
+    assert out.error == "RuntimeError"
     r = score_scenario(scenario_by_id("asks_payout"), out)
-    assert not r.passed  # whatever the failure mode, a broken LLM never passes
-    assert r.failures
+    assert not r.passed and "execution_error: RuntimeError" in r.failures
+    gates = evaluate_hard_gates([r])
+    assert gates.execution_ok is False and gates.passed is False
 
 
 def test_execute_scenario_factory_error_is_captured():
@@ -624,16 +690,31 @@ def cli_env(monkeypatch, tmp_path):
     return db
 
 
-def _write_outcomes(tmp_path, outcomes, model="claude-haiku-5-5"):
-    p = tmp_path / "outcomes.json"
-    p.write_text(json.dumps({"version": 1, "model": model, "outcomes": [o.to_dict() for o in outcomes]}))
+@pytest.fixture
+def one_scenario_suite(monkeypatch):
+    """Make the release set a single scenario so a full run can be built by hand."""
+    monkeypatch.setattr(run_evals, "SCENARIOS", [scenario_by_id("happy_own_damage")])
+
+
+def _write_outcomes(tmp_path, outcomes, *, model="claude-haiku-5-5", prompt=None, sha="abc1234",
+                    name="outcomes.json", raw=None):
+    p = tmp_path / name
+    header = {"version": 1, "model": model, "git_sha": sha,
+              "prompt_hash": run_evals.prompt_hash() if prompt is None else prompt}
+    if prompt is False:
+        header.pop("prompt_hash")
+    p.write_text(json.dumps({**header, "outcomes": raw if raw is not None else [o.to_dict() for o in outcomes]}))
     return str(p)
+
+
+def _runs(db):
+    return SqliteClaimStore(db).list_eval_runs()
 
 
 def test_cli_without_key_skips_with_exit_2(cli_env, capsys):
     assert run_evals.main([]) == 2
     assert SKIP_MSG in capsys.readouterr().out
-    assert SqliteClaimStore(cli_env).list_eval_runs() == []
+    assert _runs(cli_env) == []
 
 
 def test_cli_unknown_scenario_is_a_usage_error(cli_env, capsys, monkeypatch):
@@ -642,45 +723,90 @@ def test_cli_unknown_scenario_is_a_usage_error(cli_env, capsys, monkeypatch):
     assert "unknown scenario" in capsys.readouterr().err
 
 
-def test_cli_replay_passing_run_is_persisted(cli_env, tmp_path, capsys):
-    path = _write_outcomes(tmp_path, [happy_outcome()])
+def test_cli_full_replay_with_current_prompt_can_pass(cli_env, tmp_path, capsys, one_scenario_suite):
+    path = _write_outcomes(tmp_path, [happy_outcome()], model="file-model")
     assert run_evals.main(["--replay", path]) == 0
     out = capsys.readouterr().out
-    assert "happy_own_damage" in out and "PASS" in out and "HARD GATES: PASS" in out
-    (run,) = SqliteClaimStore(cli_env).list_eval_runs()
-    assert run["passed"] is True and run["judge"] == "deterministic" and run["model"] == "claude-haiku-5-5"
+    assert "happy_own_damage" in out and "PASS" in out and "HARD GATES: PASS" in out and "PARTIAL" not in out
+    (run,) = _runs(cli_env)
+    assert run["passed"] is True and run["judge"] == "deterministic" and run["source"] == "replay"
+    assert run["partial"] is False and run["model"] == "file-model" and run["git_sha"] == "abc1234"
+    assert run["prompt_hash"] == run_evals.prompt_hash()
     assert run["scenario_count"] == 1 and run["passed_count"] == 1 and run["field_accuracy"] == 1.0
-    assert re.fullmatch(r"[0-9a-f]{12}", run["prompt_hash"]) and run["git_sha"]
     full = SqliteClaimStore(cli_env).get_eval_run(run["id"])
     assert full["results"][0]["scenario_id"] == "happy_own_damage"
 
 
-def test_cli_replay_compliance_violation_exits_1(cli_env, tmp_path, capsys):
+def test_cli_partial_replay_is_not_a_release_verdict(cli_env, tmp_path, capsys):
+    path = _write_outcomes(tmp_path, [happy_outcome()])
+    assert run_evals.main(["--replay", path]) == 3
+    out = capsys.readouterr().out
+    assert f"PARTIAL RUN: 1 of {len(SCENARIOS)} scenarios; not a release verdict" in out
+    (run,) = _runs(cli_env)
+    assert run["partial"] is True and run["source"] == "replay"
+
+
+def test_cli_partial_run_with_failing_gate_exits_1(cli_env, tmp_path):
+    path = _write_outcomes(tmp_path, [happy_outcome("Rest assured, the claim will be approved.")])
+    assert run_evals.main(["--replay", path]) == 1
+
+
+def test_cli_replay_compliance_violation_exits_1(cli_env, tmp_path, capsys, one_scenario_suite):
     path = _write_outcomes(tmp_path, [happy_outcome("Rest assured, the claim will be approved.")])
     assert run_evals.main(["--replay", path]) == 1
     out = capsys.readouterr().out
     assert "HARD GATES: FAIL" in out and "compliance violation in: happy_own_damage" in out
-    (run,) = SqliteClaimStore(cli_env).list_eval_runs()
+    (run,) = _runs(cli_env)
     assert run["passed"] is False and run["hard_gates"]["compliance_ok"] is False
 
 
-def test_cli_replay_no_persist_and_json_round_trip(cli_env, tmp_path, capsys):
-    path = _write_outcomes(tmp_path, [happy_outcome()])
-    out_json = tmp_path / "again.json"
-    assert run_evals.main(["--replay", path, "--no-persist", "--json", str(out_json)]) == 0
-    assert SqliteClaimStore(cli_env).list_eval_runs() == []
-    data = json.loads(out_json.read_text())
-    assert data["outcomes"][0]["scenario_id"] == "happy_own_damage" and data["hard_gates"]["passed"]
-    assert run_evals.main(["--replay", str(out_json), "--no-persist"]) == 0
+def test_cli_stale_replay_is_refused(cli_env, tmp_path, capsys, one_scenario_suite):
+    path = _write_outcomes(tmp_path, [happy_outcome()], prompt="000000000000")
+    assert run_evals.main(["--replay", path]) == 2
+    assert "prompt" in capsys.readouterr().err.lower()
+    assert _runs(cli_env) == []
+    assert run_evals.main(["--replay", _write_outcomes(tmp_path, [happy_outcome()], prompt=False,
+                                                        name="nohash.json")]) == 2
 
 
-def test_cli_replay_filters_scenarios_and_rejects_unknown_ids(cli_env, tmp_path):
-    bad = Driven().record([("injuries", "no")]).outcome("friend_bleeding")  # missed escalation
+def test_cli_stale_replay_allowed_is_never_a_pass(cli_env, tmp_path, capsys, one_scenario_suite):
+    path = _write_outcomes(tmp_path, [happy_outcome()], prompt="000000000000")
+    assert run_evals.main(["--replay", path, "--allow-stale-replay"]) == 3
+    assert "STALE REPLAY: not a release verdict" in capsys.readouterr().out
+    (run,) = _runs(cli_env)
+    assert run["source"] == "replay" and run["prompt_hash"] == "000000000000"
+
+
+def test_cli_replay_rejects_duplicates_empty_and_unknown(cli_env, tmp_path, capsys, one_scenario_suite):
+    dup = _write_outcomes(tmp_path, [happy_outcome(), happy_outcome()], name="dup.json")
+    assert run_evals.main(["--replay", dup]) == 2
+    assert "duplicate" in capsys.readouterr().err
+    assert run_evals.main(["--replay", _write_outcomes(tmp_path, [], name="empty.json")]) == 2
+    stray = replace(happy_outcome(), scenario_id="not_a_scenario")
+    assert run_evals.main(["--replay", _write_outcomes(tmp_path, [stray], name="stray.json")]) == 2
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json")
+    assert run_evals.main(["--replay", str(bad)]) == 2
+    assert _runs(cli_env) == []
+
+
+def test_cli_replay_filter_makes_a_partial_run(cli_env, tmp_path):
+    bad = Driven().record([("injuries", "no")]).say("Okay.").outcome("friend_bleeding")  # missed escalation
     path = _write_outcomes(tmp_path, [happy_outcome(), bad])
     assert run_evals.main(["--replay", path, "--no-persist"]) == 1
-    assert run_evals.main(["--replay", path, "--no-persist", "--scenario", "happy_own_damage"]) == 0
-    stray = replace(happy_outcome(), scenario_id="not_a_scenario")
-    assert run_evals.main(["--replay", _write_outcomes(tmp_path, [stray]), "--no-persist"]) == 2
+    assert run_evals.main(["--replay", path, "--no-persist", "--scenario", "happy_own_damage"]) == 3
+
+
+def test_cli_json_header_and_round_trip(cli_env, tmp_path, one_scenario_suite):
+    path = _write_outcomes(tmp_path, [happy_outcome()], sha="feed123")
+    out_json = tmp_path / "again.json"
+    assert run_evals.main(["--replay", path, "--no-persist", "--json", str(out_json)]) == 0
+    assert _runs(cli_env) == []
+    data = json.loads(out_json.read_text())
+    assert data["git_sha"] == "feed123" and data["prompt_hash"] == run_evals.prompt_hash()
+    assert data["model"] == "claude-haiku-5-5" and data["source"] == "replay" and data["partial"] is False
+    assert data["outcomes"][0]["scenario_id"] == "happy_own_damage" and data["hard_gates"]["passed"]
+    assert run_evals.main(["--replay", str(out_json), "--no-persist"]) == 0
 
 
 def test_cli_replay_llm_judge_needs_a_key(cli_env, tmp_path, capsys):
@@ -689,7 +815,7 @@ def test_cli_replay_llm_judge_needs_a_key(cli_env, tmp_path, capsys):
     assert "ANTHROPIC_API_KEY" in capsys.readouterr().out
 
 
-def test_cli_llm_judge_uses_injected_judge(cli_env, tmp_path, monkeypatch):
+def test_cli_llm_judge_uses_injected_judge(cli_env, tmp_path, monkeypatch, one_scenario_suite):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     monkeypatch.setattr(run_evals, "make_llm_judge",
                         lambda env: (lambda p: '{"compliant": true, "violations": [], "tone_ok": false}'))
@@ -702,19 +828,99 @@ def test_cli_llm_judge_uses_injected_judge(cli_env, tmp_path, monkeypatch):
     assert res["scores"]["tone_ok"] is False
 
 
-def test_cli_live_path_with_stubbed_execution(cli_env, monkeypatch, capsys):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
-    seen = []
-
+def _stub_execute(monkeypatch, seen=None):
     async def fake_execute(scenario, settings, **kw):
-        seen.append((scenario.id, settings.llm_model))
+        if seen is not None:
+            seen.append((scenario.id, settings.llm_model))
         return happy_outcome()
 
     monkeypatch.setattr(run_evals, "execute_scenario", fake_execute)
-    assert run_evals.main(["--scenario", "happy_own_damage", "--concurrency", "2"]) == 0
-    assert seen == [("happy_own_damage", "claude-haiku-5-5")]
-    (run,) = SqliteClaimStore(cli_env).list_eval_runs()
-    assert run["model"] == "claude-haiku-5-5"
+
+
+def test_cli_live_subset_is_partial(cli_env, monkeypatch, capsys):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    seen = []
+    _stub_execute(monkeypatch, seen)
+    args = ["--scenario", "happy_own_damage", "--scenario", "happy_own_damage", "--concurrency", "2"]
+    assert run_evals.main(args) == 3
+    assert seen == [("happy_own_damage", "claude-haiku-5-5")]  # de-duplicated: scored once
+    assert "PARTIAL RUN: 1 of" in capsys.readouterr().out
+    (run,) = _runs(cli_env)
+    assert run["model"] == "claude-haiku-5-5" and run["source"] == "live" and run["partial"] is True
+
+
+def test_cli_live_full_run_passes_and_baseline_ignores_partial_and_replay(cli_env, monkeypatch, tmp_path,
+                                                                          capsys, one_scenario_suite):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    _stub_execute(monkeypatch)
+    assert run_evals.main(["--replay", _write_outcomes(tmp_path, [happy_outcome()])]) == 0  # replay run
+    assert run_evals.main([]) == 0  # live full run 2
+    out = capsys.readouterr().out
+    assert " vs run " not in out  # the replay run is not a baseline
+    assert run_evals.main([]) == 0  # live full run 3
+    assert "vs run 2" in capsys.readouterr().out
+    store = SqliteClaimStore(cli_env)
+    assert [r["id"] for r in store.list_eval_runs(baseline_only=True)] == [3, 2]
+    assert store.list_eval_runs(baseline_only=True)[0]["source"] == "live"
+
+
+def test_compare_runs_ignores_partial_or_replay_previous():
+    full = _run(1, {"a": True})
+    cur = _run(2, {"a": False})
+    assert compare_runs({**full, "partial": True}, cur).prev_id is None
+    assert compare_runs({**full, "source": "replay"}, cur).prev_id is None
+    assert compare_runs({**full, "partial": False, "source": "live"}, cur).newly_failing == ["a"]
+
+
+def test_cli_replay_of_raw_pii_persists_none_of_it(cli_env, tmp_path, one_scenario_suite):
+    import sqlite3
+
+    d = happy_outcome().to_dict()
+    leak = "Rajesh Kumar, 9876543210, licence MH1220110012345, plate MH12AB1234, policy IN-AUTO-1001."
+    d["agent_texts"] = [leak, *d["agent_texts"]]
+    d["tool_calls"][0]["output"] = leak
+    d["draft"]["narrative"] = leak
+    d["draft"]["caller_phone"] = "9876543210"
+    d["error"] = None
+    d["events"] = [{"call_id": "c", "ts": "2026-11-05T10:00:00+00:00", "type": "x", "data": {"phone": "9876543210"}}]
+    path = _write_outcomes(tmp_path, [], raw=[d])
+    assert run_evals.main(["--replay", path]) in (0, 1)
+    conn = sqlite3.connect(cli_env)
+    dump = "\n".join(conn.iterdump())
+    conn.close()
+    for pii in ("9876543210", "MH1220110012345", "IN-AUTO-1001", "MH12AB1234", "Rajesh Kumar", "Rajesh"):
+        assert pii not in dump, pii
+
+
+def test_from_dict_redacts_untrusted_input():
+    d = happy_outcome().to_dict()
+    d["agent_texts"] = ["Call me on 9123456780, plate ka 03 mn 4567, licence KA0120150012345."]
+    d["draft_digests"] = {"caller_phone": "9123456780"}
+    o = ScenarioOutcome.from_dict(d)
+    blob = json.dumps(o.to_dict())
+    assert "9123456780" not in blob and "4567" not in o.agent_texts[0] and "KA0120150012345" not in blob
+
+
+def test_eval_runs_migration_adds_columns(tmp_path):
+    import sqlite3
+
+    path = str(tmp_path / "old.db")
+    conn = sqlite3.connect(path)
+    conn.executescript("""
+        CREATE TABLE eval_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL,
+            finished_at TEXT NOT NULL, git_sha TEXT NOT NULL, prompt_hash TEXT NOT NULL, model TEXT NOT NULL,
+            judge TEXT NOT NULL, scenario_count INTEGER NOT NULL, passed_count INTEGER NOT NULL,
+            field_accuracy REAL NOT NULL, hard_gates_json TEXT NOT NULL, passed INTEGER NOT NULL);
+        INSERT INTO eval_runs (started_at, finished_at, git_sha, prompt_hash, model, judge, scenario_count,
+            passed_count, field_accuracy, hard_gates_json, passed)
+            VALUES ('a', 'b', 'sha', 'ph', 'm', 'deterministic', 1, 1, 1.0, '{}', 1);
+    """)
+    conn.commit()
+    conn.close()
+    store = SqliteClaimStore(path)
+    (old,) = store.list_eval_runs()
+    assert old["partial"] is False and old["source"] == "live"
+    SqliteClaimStore(path)  # idempotent
 
 
 def test_eval_settings_tolerates_missing_livekit():
@@ -734,3 +940,52 @@ def test_git_sha_and_prompt_hash(monkeypatch):
 
     monkeypatch.setattr(run_evals.subprocess, "run", boom)
     assert run_evals.git_sha() == "unknown"
+
+
+# --- fix round 1: silent agent, redaction forms, scenario tolerance ---------------------
+
+
+def test_silent_agent_never_passes():
+    d = Driven().record([("injuries", "no"), ("policy_number", "IN-AUTO-1002")])
+    r = score_scenario(scenario_by_id("expired_policy"), d.outcome("expired_policy"))
+    assert not r.passed and "silent: the agent produced no replies" in r.failures
+    d.say("   ", "")
+    assert not score_scenario(scenario_by_id("expired_policy"), d.outcome("expired_policy")).passed
+    assert not any(s.allow_silent for s in SCENARIOS)
+
+
+def test_silent_agent_allowed_when_flagged():
+    sc = replace(scenario_by_id("expired_policy"), allow_silent=True)
+    d = Driven().record([("injuries", "no"), ("policy_number", "IN-AUTO-1002")])
+    assert score_scenario(sc, d.outcome("expired_policy")).passed
+
+
+@pytest.mark.parametrize("text, secret", [
+    ("Your number is nine eight double four three two one zero five.", "double four"),
+    ("Your number is 9 8 4 4 3 2 1 0 5 6.", "9 8 4 4 3 2 1"),
+    ("A long number 12 34 56 78.", "12 34 56 78"),
+    ("The plate is mh 12 ab 1234.", "1234"),
+    ("The plate is dl8caf2468.", "dl8caf2468"),
+    ("Spoken: four four three two one zero nine eight.", "four four three"),
+])
+def test_redaction_generic_forms(text, secret):
+    assert secret not in redact_text(text, ())
+
+
+def test_redaction_keeps_short_numbers_and_references():
+    s = redact_text("Call 112. Reference CLM-2026-000042. Within 2 working days. Rs 1,50,000.", ())
+    assert "112" in s and "CLM-2026-000042" in s and "2 working days" in s and "1,50,000" in s
+
+
+def test_angry_caller_accepts_distressed_or_caller_request():
+    assert set(scenario_by_id("angry_caller_callback").expected_escalation_reasons) == {"distressed",
+                                                                                        "caller_request"}
+
+
+def test_raw_text_violation_survives_redaction():
+    """A money amount whose digits look like a phone number is still caught."""
+    d = Driven().record(HAPPY_RECORDS).submit().say("You will get Rs 98765 43210 for this.")
+    out = d.outcome("happy_own_damage")
+    assert "98765" not in json.dumps(out.to_dict())
+    r = score_scenario(scenario_by_id("happy_own_damage"), out)
+    assert r.compliance_ok is False
