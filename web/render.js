@@ -34,11 +34,39 @@ export function reasonText(reason) {
 }
 export const isEmergency = (reason) => EMERGENCY.has(String(reason || "").trim());
 
-export function formatValue(v) {
+const ENUM_FIELDS = new Set(["loss_type"]);
+const YESNO_FIELDS = new Set(["driver_is_insured", "injuries", "police_informed", "drivable"]);
+
+/** Free text (names, places, narrative, FIR) is shown verbatim; only enums are humanised. */
+export function formatValue(key, v) {
   if (v === null || v === undefined || v === "") return "";
   if (v === true) return "Yes";
   if (v === false) return "No";
-  return String(v).replace(/_/g, " ");
+  const t = String(v);
+  if (YESNO_FIELDS.has(key) && /^(yes|no)$/i.test(t.trim())) {
+    const w = t.trim().toLowerCase();
+    return w[0].toUpperCase() + w.slice(1);
+  }
+  return ENUM_FIELDS.has(key) ? t.replace(/_/g, " ") : t;
+}
+
+/** Index of the furthest real step reached; keeps progress when the step is ESCALATED (idx -1). */
+export function reachedIndex(idx, prev = -1) {
+  return idx >= 0 ? idx : prev;
+}
+
+/**
+ * Decides which transcript source wins. livekit-agents may send both the new text
+ * streams and the legacy Transcription packet (the JS client does not advertise the
+ * protocol that suppresses the legacy one), so once a stream segment is seen the
+ * legacy events are ignored to avoid duplicated lines.
+ */
+export function createSourceGate() {
+  let streamSeen = false;
+  return {
+    allowLegacy: () => !streamSeen,
+    noteStream() { const first = !streamSeen; streamSeen = true; return first; },
+  };
 }
 
 const REDUCED = () =>
@@ -54,7 +82,7 @@ function el(tag, cls, text) {
 /** Build the static skeleton of the claim panel once. Returns a ui handle. */
 export function buildPanel(root) {
   root.replaceChildren();
-  const ui = { fields: {}, steps: {}, prev: {} };
+  const ui = { fields: {}, steps: {}, prev: {}, reached: -1 };
 
   const steps = el("ol", "steps");
   steps.setAttribute("aria-label", "Claim progress");
@@ -70,8 +98,12 @@ export function buildPanel(root) {
   ui.banners.setAttribute("role", "status");
   ui.banners.setAttribute("aria-live", "polite");
 
-  ui.card = el("div", "ref-card");
-  ui.card.hidden = true;
+  ui.alerts = el("div", "banners");
+  ui.alerts.setAttribute("role", "alert");
+  // Always-present polite live region; the card is added when the reference arrives.
+  ui.card = el("div", "ref-wrap");
+  ui.card.setAttribute("role", "status");
+  ui.card.setAttribute("aria-live", "polite");
 
   const dl = el("dl", "fields");
   for (const [key, label] of FIELDS) {
@@ -84,16 +116,16 @@ export function buildPanel(root) {
     dl.append(row);
     ui.fields[key] = { row, dd, err };
   }
-  root.append(steps, ui.banners, ui.card, dl);
+  root.append(steps, ui.alerts, ui.banners, ui.card, dl);
   return ui;
 }
 
-function setBanner(ui, kind, text) {
-  ui.banners.replaceChildren();
-  for (const [k, t] of text) {
+function fillBanners(container, list) {
+  container.replaceChildren();
+  for (const [k, head, rest] of list) {
     const b = el("div", `banner ${k}`);
-    b.append(el("strong", "", t[0]), document.createTextNode(t[1] ? ` ${t[1]}` : ""));
-    ui.banners.append(b);
+    b.append(el("strong", "", head), document.createTextNode(` ${rest}`));
+    container.append(b);
   }
 }
 
@@ -102,19 +134,21 @@ export function applyClaimState(ui, state) {
   if (!state || typeof state !== "object") return;
   const step = String(state.step || "");
   const idx = STEPS.findIndex(([k]) => k === step);
+  const escalated = step === "ESCALATED";
+  ui.reached = reachedIndex(idx, ui.reached);
   STEPS.forEach(([k], i) => {
     const li = ui.steps[k];
-    const done = idx >= 0 && i < idx;
-    li.classList.toggle("done", done);
-    li.classList.toggle("current", i === idx);
-    if (i === idx) li.setAttribute("aria-current", "step"); else li.removeAttribute("aria-current");
+    li.classList.toggle("done", i < ui.reached);
+    li.classList.toggle("current", !escalated && i === idx);
+    li.classList.toggle("stopped", escalated && i === ui.reached);
+    if (!escalated && i === idx) li.setAttribute("aria-current", "step"); else li.removeAttribute("aria-current");
   });
-  ui.stepsEl.classList.toggle("escalated", step === "ESCALATED");
+  ui.stepsEl.classList.toggle("escalated", escalated);
 
   const draft = state.draft && typeof state.draft === "object" ? state.draft : {};
   for (const [key] of FIELDS) {
     const f = ui.fields[key];
-    const text = formatValue(draft[key]);
+    const text = formatValue(key, draft[key]);
     f.dd.textContent = text;
     f.row.classList.toggle("empty", !text);
     if (text && ui.prev[key] !== text) {
@@ -142,32 +176,39 @@ export function applyClaimState(ui, state) {
     }
   }
 
-  const banners = [];
-  if (state.escalation_reason || step === "ESCALATED") {
+  const notices = [], alerts = [];
+  if (state.escalation_reason || escalated) {
     const r = state.escalation_reason;
-    banners.push(["escalated", ["Callback requested:", reasonText(r)]]);
+    notices.push(["escalated", "Callback requested:", reasonText(r)]);
     if (isEmergency(r)) {
-      banners.push(["emergency", ["Emergency:",
-        "if anyone is in danger, call 112 (police and emergency) or 108 (ambulance) now."]]);
+      alerts.push(["emergency", "Emergency:",
+        "if anyone is in danger, call 112 (police and emergency) or 108 (ambulance) now."]);
     }
   }
-  setBanner(ui, "", banners);
+  fillBanners(ui.banners, notices);
+  fillBanners(ui.alerts, alerts);
 
   if (state.claim_reference) {
-    ui.card.replaceChildren(
+    const card = el("div", "ref-card");
+    card.append(
       el("p", "ref-title", "Claim registered"),
       el("p", "ref-number", String(state.claim_reference)),
       el("p", "ref-note", "A surveyor will contact you. Keep your RC, driving licence and policy copy ready."),
     );
-    ui.card.hidden = false;
+    ui.card.replaceChildren(card);
   } else {
-    ui.card.hidden = true;
+    ui.card.replaceChildren();
   }
 }
 
-/** Transcript with per-segment upsert so interim text can be replaced in place. */
-export function createTranscript(container) {
+/**
+ * Visual transcript with per-segment upsert (interim text is replaced in place).
+ * The visible log is not a live region; only FINAL lines are copied once into the
+ * separate screen-reader announcer so partial text is never read out.
+ */
+export function createTranscript(container, announcer) {
   const segs = new Map();
+  const announced = new Set();
   let stick = true;
   container.addEventListener("scroll", () => {
     stick = container.scrollTop + container.clientHeight >= container.scrollHeight - 24;
@@ -175,10 +216,11 @@ export function createTranscript(container) {
   return {
     upsert(id, role, text, final) {
       if (!text) return;
+      const who = role === "user" ? "You" : "Arun";
       let s = segs.get(id);
       if (!s) {
         const row = el("div", `turn ${role === "user" ? "user" : "arun"}`);
-        row.append(el("span", "who", role === "user" ? "You" : "Arun"));
+        row.append(el("span", "who", who));
         const body = el("span", "text", "");
         row.append(body);
         container.append(row);
@@ -187,9 +229,19 @@ export function createTranscript(container) {
       }
       s.body.textContent = text;
       s.row.classList.toggle("interim", !final);
+      if (final && announcer && !announced.has(id)) {
+        announced.add(id);
+        announcer.append(el("p", "", `${who}: ${text}`));
+        while (announcer.childElementCount > 6) announcer.firstElementChild.remove();
+      }
       if (stick) container.scrollTop = container.scrollHeight;
     },
-    clear() { segs.clear(); container.replaceChildren(); },
+    removeWhere(prefix) {
+      for (const [id, s] of [...segs]) {
+        if (id.startsWith(prefix)) { s.row.remove(); segs.delete(id); announced.delete(id); }
+      }
+    },
+    clear() { segs.clear(); announced.clear(); container.replaceChildren(); announcer?.replaceChildren(); },
   };
 }
 

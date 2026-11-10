@@ -24,6 +24,7 @@
       <input id="name" type="text" maxlength="40" autocomplete="name" placeholder="e.g. Rajesh">
       <button id="call-btn" type="button" class="primary">Start call</button>
       <button id="mute-btn" type="button" aria-pressed="false" disabled>Mute</button>
+      <button id="audio-btn" type="button" hidden>Click to enable audio</button>
       <span id="status" class="pill" data-status="idle" role="status">Idle</span>
       <span id="mock-note" class="mock" hidden>Demo replay (no live call)</span>
     </section>
@@ -32,8 +33,9 @@
     <div class="cols">
       <section class="col" aria-labelledby="t-h">
         <h2 id="t-h">Conversation</h2>
-        <div id="transcript" class="transcript" role="log" aria-live="polite" aria-relevant="additions text" tabindex="0">
+        <div id="transcript" class="transcript" aria-label="Conversation transcript" tabindex="0">
         </div>
+        <div id="t-live" class="sr-only" role="log" aria-live="polite" aria-relevant="additions"></div>
         <p id="t-empty" class="hint">Press Start call and allow microphone access. Arun will greet you.</p>
       </section>
       <section class="col" aria-labelledby="c-h">

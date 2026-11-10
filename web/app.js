@@ -1,11 +1,12 @@
 import { CLAIM_STATE_TOPIC, TRANSCRIPTION_TOPIC, LIVEKIT_CLIENT_URL } from "./config.js";
-import { buildPanel, applyClaimState, createTranscript, setStatus, showError } from "./render.js";
+import { buildPanel, applyClaimState, createTranscript, createSourceGate, setStatus, showError } from "./render.js";
 
 const $ = (id) => document.getElementById(id);
 const nameEl = $("name"), callBtn = $("call-btn"), muteBtn = $("mute-btn");
+const audioBtn = $("audio-btn");
 const statusEl = $("status"), errorEl = $("error"), emptyEl = $("t-empty");
 const panel = buildPanel($("claim"));
-const transcript = createTranscript($("transcript"));
+const transcript = createTranscript($("transcript"), $("t-live"));
 
 const mockMode = new URLSearchParams(location.search).get("mock");
 
@@ -22,17 +23,22 @@ let muted = false;
 function setCallUi(active) {
   callBtn.textContent = active ? "End call" : mockMode ? "Start demo replay" : "Start call";
   callBtn.classList.toggle("danger", active);
-  muteBtn.disabled = !active || !!mockMode;
+  muteBtn.disabled = true;   // enabled once connected
   nameEl.disabled = active;
 }
 
 function setMuted(m) {
   muted = m;
   muteBtn.setAttribute("aria-pressed", String(m));
-  muteBtn.textContent = m ? "Unmute" : "Mute";
 }
 
+let startSeq = 0;      // bumped by every start and every End; stale async work checks it
+let connecting = false;
+
 async function startLive() {
+  const mine = ++startSeq;
+  const stale = () => mine !== startSeq;
+  connecting = true;
   showError(errorEl, "");
   setStatus(statusEl, "connecting");
   setCallUi(true);
@@ -40,30 +46,37 @@ async function startLive() {
   try {
     LK = await import(LIVEKIT_CLIENT_URL);
   } catch {
-    return fail("Could not load the call library. Check your internet connection.");
+    return stale() || fail("Could not load the call library. Check your internet connection.");
   }
+  if (stale()) return;
   let creds;
   try {
     const res = await fetch(`/token?name=${encodeURIComponent(nameEl.value.trim())}`);
     if (!res.ok) throw new Error(String(res.status));
     creds = await res.json();
   } catch {
-    return fail("Could not get a call token from the server. Is the API running?");
+    return stale() || fail("Could not get a call token from the server. Is the API running?");
   }
+  if (stale()) return;
   const room = new LK.Room({ adaptiveStream: true, dynacast: true });
-  live = { room, LK, audioEls: new Set(), segs: new Map() };
+  live = { room, LK, audioEls: new Set(), gate: createSourceGate(), ready: false };
   wireRoom(room, LK);
   try {
     await room.connect(creds.url, creds.token);
   } catch {
-    return fail("Could not connect to the call server.");
+    return stale() || fail("Could not connect to the call server.");
   }
+  if (stale()) { room.disconnect().catch(() => {}); return; }
+  room.startAudio().catch(() => {});
   try {
     await room.localParticipant.setMicrophoneEnabled(true);
   } catch {
-    return fail("Microphone access was denied or unavailable. Allow the microphone and try again.");
+    return stale() || fail("Microphone access was denied or unavailable. Allow the microphone and try again.");
   }
-  if (!live) return;
+  if (stale()) { room.disconnect().catch(() => {}); return; }
+  connecting = false;
+  live.ready = true;
+  muteBtn.disabled = false;
   setStatus(statusEl, "connected");
 }
 
@@ -80,7 +93,7 @@ function wireRoom(room, LK) {
     track.detach().forEach((n) => { n.remove(); live?.audioEls.delete(n); });
   });
   room.on(E.ActiveSpeakersChanged, (speakers) => {
-    if (!live) return;
+    if (!live || !live.ready) return;
     const arun = speakers.some((p) => p !== room.localParticipant);
     setStatus(statusEl, arun ? "speaking" : "connected");
   });
@@ -89,6 +102,9 @@ function wireRoom(room, LK) {
     let msg;
     try { msg = JSON.parse(new TextDecoder("utf-8").decode(payload)); } catch { return; }
     if (msg && msg.type === "claim_state") applyClaimState(panel, msg);
+  });
+  room.on(E.AudioPlaybackStatusChanged, () => {
+    audioBtn.hidden = room.canPlaybackAudio;
   });
   room.on(E.MediaDevicesError, () =>
     showError(errorEl, "There is a problem with your microphone. Check permissions and devices."));
@@ -101,12 +117,15 @@ function wireRoom(room, LK) {
 
   // Current agents send transcripts as text streams.
   room.registerTextStreamHandler(TRANSCRIPTION_TOPIC, (reader, info) => {
+    if (live && live.gate.noteStream()) transcript.removeWhere("legacy-");
     handleTranscriptStream(room, reader, info).catch(() => {});
   });
   // Older agents / SDK path.
   if (E.TranscriptionReceived) {
     room.on(E.TranscriptionReceived, (segments, participant) => {
       const role = participant && participant.identity === room.localParticipant.identity ? "user" : "arun";
+      // Ignored once text streams are in use (see createSourceGate): else every line doubles.
+      if (!live || !live.gate.allowLegacy()) return;
       for (const s of segments || []) turn(`legacy-${s.id}`, role, s.text, !!s.final);
     });
   }
@@ -135,11 +154,13 @@ function cleanup() {
   try { room.unregisterTextStreamHandler(TRANSCRIPTION_TOPIC); } catch { /* ignore */ }
   try { room.removeAllListeners(); } catch { /* ignore */ }
   room.disconnect().catch(() => {});
+  audioBtn.hidden = true;
   setMuted(false);
   setCallUi(false);
 }
 
 function fail(message) {
+  connecting = false;
   cleanup();
   setCallUi(false);
   setStatus(statusEl, "error");
@@ -147,22 +168,33 @@ function fail(message) {
 }
 
 function startMock() {
+  const mine = ++startSeq;
   showError(errorEl, "");
   transcript.clear();
   emptyEl.hidden = true;
   setStatus(statusEl, "connected");
   setCallUi(true);
   import("./mock.js").then(({ playMock }) => {
+    if (mine !== startSeq) return;
     stopMock = playMock(mockMode, { ...sinks, done: () => { stopMock = null; endCall(); } },
       Number(new URLSearchParams(location.search).get("speed")) || 1);
+  }).catch(() => {
+    if (mine !== startSeq) return;
+    setCallUi(false);
+    setStatus(statusEl, "error");
+    showError(errorEl, "Could not load the demo replay.");
   });
 }
 
 function endCall() {
+  startSeq++;                    // cancels any start still awaiting import/token/connect
+  const wasConnecting = connecting;
+  connecting = false;
   if (stopMock) { stopMock(); stopMock = null; }
   cleanup();
   setCallUi(false);
-  setStatus(statusEl, "ended");
+  showError(errorEl, "");
+  setStatus(statusEl, wasConnecting ? "idle" : "ended");
 }
 
 callBtn.addEventListener("click", () => {
@@ -183,7 +215,11 @@ muteBtn.addEventListener("click", async () => {
   }
 });
 
-window.addEventListener("pagehide", () => cleanup());
+audioBtn.addEventListener("click", () => {
+  live?.room.startAudio().then(() => { audioBtn.hidden = true; }).catch(() => {});
+});
+
+window.addEventListener("pagehide", () => { startSeq++; cleanup(); });
 
 if (mockMode) {
   $("mock-note").hidden = false;

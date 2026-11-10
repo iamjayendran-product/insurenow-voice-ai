@@ -11,12 +11,17 @@ const CB_COLS = [
 
 const $ = (id) => document.getElementById(id);
 
-function cell(v) {
+const ENUM = new Set(["loss_type", "reason"]);
+const YESNO = new Set(["injuries", "police_informed", "drivable", "driver_is_insured"]);
+
+function cell(key, v) {
   if (v === null || v === undefined || v === "") return "-";
   if (v === true) return "Yes";
   if (v === false) return "No";
   if (typeof v === "object") return "";
-  return String(v).replace(/_/g, " ");
+  const t = String(v);
+  if (YESNO.has(key) && /^(yes|no)$/i.test(t.trim())) return t.trim()[0].toUpperCase() + t.trim().slice(1).toLowerCase();
+  return ENUM.has(key) ? t.replace(/_/g, " ") : t;
 }
 
 function renderTable(table, cols, rows, emptyText) {
@@ -41,7 +46,7 @@ function renderTable(table, cols, rows, emptyText) {
     const tr = document.createElement("tr");
     for (const [key] of cols) {
       const td = document.createElement("td");
-      td.textContent = cell(r[key]);
+      td.textContent = cell(key, r[key]);
       tr.append(td);
     }
     tbody.append(tr);
@@ -56,20 +61,31 @@ async function load(path) {
   return Array.isArray(data) ? data : [];
 }
 
+let seq = 0, timer = null;
+
 async function refresh() {
+  const mine = ++seq;
   const err = $("error");
   try {
     const [claims, callbacks] = await Promise.all([load("/claims"), load("/callbacks")]);
+    if (mine !== seq) return;   // a newer request started; drop this response
     renderTable($("claims"), CLAIM_COLS, claims, "No claims yet");
     renderTable($("callbacks"), CB_COLS, callbacks, "No callback requests yet");
     $("updated").textContent = `Last updated ${new Date().toLocaleTimeString()}`;
     err.hidden = true;
   } catch {
+    if (mine !== seq) return;
     err.textContent = "Could not load data from the server. Will retry.";
     err.hidden = false;
   }
 }
 
+async function loop() {
+  if (!document.hidden) await refresh();
+  timer = setTimeout(loop, 5000);
+}
+
 $("refresh").addEventListener("click", refresh);
-refresh();
-setInterval(refresh, 5000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+window.addEventListener("pagehide", () => { clearTimeout(timer); seq++; });
+loop();

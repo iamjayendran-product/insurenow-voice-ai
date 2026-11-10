@@ -66,7 +66,9 @@ button[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0
 .step { font-size: .75rem; padding: .2rem .55rem; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
 .step.done { color: var(--ok); border-color: var(--ok); }
 .step.current { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 700; }
-.steps.escalated .step { opacity: .55; }
+.step.stopped { border-style: dashed; border-color: var(--warn-text); color: var(--warn-text); font-weight: 700; }
+.step.stopped::after { content: " (stopped)"; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .banner { padding: .6rem .8rem; border-radius: 8px; margin-bottom: .6rem; }
 .banner.escalated { background: var(--warn-bg); color: var(--warn-text); }
 .banner.emergency { background: var(--emerg-bg); color: var(--emerg-text); font-weight: 600; }

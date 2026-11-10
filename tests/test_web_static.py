@@ -1,11 +1,14 @@
 """Offline checks on the static demo UI served by the real web/ directory."""
 import re
+import shutil
+import subprocess
 from datetime import date
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from insurenow.agent import STATE_TOPIC
 from insurenow.api import DEFAULT_STATIC_DIR, create_app
 from insurenow.config import Settings
 from insurenow.store import SqliteClaimStore, seed_policies
@@ -63,7 +66,7 @@ def test_cdn_version_pinned_in_single_place():
         if name == "config.js":
             continue
         assert not re.search(r"livekit-client@", (WEB / name).read_text())
-    assert "livekit-client@${" in cfg or "livekit-client@" + m.group(1) in cfg
+    assert "livekit-client@${LIVEKIT_CLIENT_VERSION}" in cfg
 
 
 def test_api_not_shadowed(client):
@@ -71,3 +74,29 @@ def test_api_not_shadowed(client):
     assert client.get("/callbacks").json() == []
     assert client.get("/healthz").json() == {"status": "ok"}
     assert "token" in client.get("/token").json()
+
+
+def test_topics_match_backend():
+    cfg = (WEB / "config.js").read_text()
+    assert f'CLAIM_STATE_TOPIC = "{STATE_TOPIC}"' in cfg
+    assert 'TRANSCRIPTION_TOPIC = "lk.transcription"' in cfg
+
+
+def test_mock_and_live_share_render_functions():
+    app, mock = (WEB / "app.js").read_text(), (WEB / "mock.js").read_text()
+    assert "applyClaimState" in app and "from \"./render.js\"" in app
+    # mock.js only produces payloads; app.js feeds both paths through the same sinks
+    assert "playMock(mockMode, { ...sinks" in app
+    assert "state: (s) => applyClaimState(panel, s)" in app
+    assert "innerHTML" not in mock
+
+
+def test_emergency_banner_is_assertive():
+    assert 'role", "alert"' in (WEB / "render.js").read_text()
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_js_logic_unit_tests():
+    r = subprocess.run(["node", str(Path(__file__).parent / "web_logic.test.mjs")],
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stdout + r.stderr
