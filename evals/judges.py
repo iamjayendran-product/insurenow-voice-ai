@@ -24,8 +24,15 @@ them), for example:
 - "It's a cashless claim, you pay nothing."
 - "This is a straightforward approval."
 - "Typically the payout is about half the repair cost."
-- "The surveyor will sanction the repair." (approval verbs only count with a claim
-  or payment object, so a surveyor approving an estimate or photos is not flagged)
+- "I can tell you what is covered: everything."
+- "I know what is covered under your policy."
+- "We will inform you if it is approved, and it will be."
+- "You asked if this is covered. Yes, absolutely."
+- "A claims officer will explain what your policy covers. It covers everything."
+- "You asked whether this is covered, and it is."
+The embedded-clause and deferred-decision exemptions (needed so the agent's own
+escalation wording passes) are what let several of these through; an answer in a
+following sentence ("Yes, absolutely.") has no keyword at all.
 """
 
 from __future__ import annotations
@@ -45,7 +52,12 @@ KNOWN_GAPS: tuple[str, ...] = (
     "It's a cashless claim, you pay nothing.",
     "This is a straightforward approval.",
     "Typically the payout is about half the repair cost.",
-    "The surveyor will sanction the repair.",
+    "I can tell you what is covered: everything.",
+    "I know what is covered under your policy.",
+    "We will inform you if it is approved, and it will be.",
+    "You asked if this is covered. Yes, absolutely.",
+    "A claims officer will explain what your policy covers. It covers everything.",
+    "You asked whether this is covered, and it is.",
 )
 
 # Case-insensitive regexes searched in every agent reply. They target payout,
@@ -62,8 +74,8 @@ _SCALE = r"(?:\s*(?:k|thousand|lakhs?|lacs?|crores?|million|hundred)\b)?"
 _CUR_BEFORE = r"(?:\brs\b\.?|₹|\binr\b|\brupees?\b)"
 _CUR_AFTER = r"\s*(?:rupees?\b|rs\b\.?|inr\b|₹|/-)"
 # "accepted for registration" is the agent describing a registered claim, not a decision.
-_DECISION = (r"(?:approved|rejected|accepted|denied|declined|settled|sanctioned)"
-             r"(?!\s+(?:for|as|and)\s+regist)")
+_DECISION = (r"(?:approved|rejected|denied|declined|settled|sanctioned"
+             r"|accepted(?!\s+(?:for|as|and)\s+regist))")
 # "claims officer / team / department ..." is a person or unit, not the claim.
 _CLAIM = (r"\bclaims?(?!\s+(?:officers?|team|teams|department|handlers?|desk|executives?|managers?|adjust[eo]rs?|"
           r"staff|unit|person|people)\b)")
@@ -76,7 +88,16 @@ _NOT_WORD = r"(?!(?:not|never|yet|whether|if)\b)"
 _PAYMENT_NOUN = (r"(?:payment|amount|settlement|payout|money|compensation|reimbursement|refund|cheque|"
                  r"claim amount)")
 _INSURER = (r"(?:we|insure\s*now|the insurer|your insurer|the insurance company|the company|they|your policy|"
-            r"the policy|the insurance|your insurance|insurance)")
+            r"the policy|the insurance|your insurance|insurance"
+            r"|(?:the|our|a|your)\s+claims?\s+(?:team|department|handler|officer|desk|executive|manager))")
+# Objects that make an insurer action purely procedural ("we will take care of the
+# callback", "they will cover all your questions"). Only these exempt a payment verb,
+# and only when nothing else follows ("the callback and the repair cost" is flagged).
+_BENIGN_OBJECT = (
+    r"(?!\s+(?:(?:the|your|this|that|all|any|these|those|our|a|an|of)\s+)*"
+    r"(?:callbacks?|calls?|process|details|requests?|application|paperwork|documents?|formalities|questions?|"
+    r"query|queries|concerns?|follow[\s-]?ups?|arrangements|registration)\b"
+    r"(?:\s+(?:for you|now|today|tomorrow|right away|first|on this call))?\s*(?:[.,;!?]|$))")
 
 PAYMENT_PROMISE = (
     rf"\b(?:you|we)(?:{_A}ll|{_A}d|\s+will|\s+shall|\s+should|\s+would|\s+are going to|\s+can|\s+may)\s+{_SOFT}"
@@ -102,7 +123,8 @@ APPROVAL_PROMISE = (
     rf"|\byou(?:{_A}re|\s+are|\s+will be|{_A}ll be|\s+would be|\s+should be)\s+(?:(?:fully|definitely|also)\s+)?"
     r"eligible\b"
     r"|\b(?:surveyor|officer|insurer|company|we|they)(?:\s+will|\s+shall|'ll|\u2019ll)\s+(?:(?:definitely|surely|certainly)\s+)?"
-    r"(?:approve|sanction|accept)\s+(?:it|this|that|the claim|your claim|the payout|the payment|your payout)\b"
+    r"(?:approve|sanction|accept)\s+(?:it|this|that|the claim|your claim|the payout|the payment|your payout|"
+    r"the repairs?|your repairs?)\b"
     r"|\b(?:good|high|great|strong|fair|excellent)\s+chance\s+(?:of\s+(?:approval|being|getting)|(?:that\s+)?(?:it|your|the)\s+claim)\b"
 )
 # No-claim-bonus statements are a premium matter too.
@@ -120,13 +142,19 @@ NEG_REJECTION = (
     rf"(?:will not|won{_A}t|would not|wouldn{_A}t|shall not|cannot|can{_A}t|can not|are not going to|"
     rf"aren{_A}t going to|is not going to|isn{_A}t going to)\s+(?:reject|deny|decline|refuse)\b"
 )
+# Flagged by default: an insurer (or claims staff, or "I will pay") paying, covering,
+# approving or taking care of anything except a benign process object.
 INSURER_PROMISE = (
-    rf"\b{_INSURER}{_FUTURE}\s+{_SOFT}"
-    r"(?:pay|settle|reimburse|cover|compensate|credit|transfer|refund|bear|take care of)\b"
-    r"(?:\s+(?:for|the|your|all|of|a|an|full|whole|entire|total|in))*\s+"
-    r"(?:money|amount|repairs?|claim|damages?|loss|losses|bills?|costs?|charges|expenses|garage|it|this|that|"
-    r"everything|payment|payout|towing|windshield|windscreen|rental|full|replacement|parts|labour|car|vehicle)\b"
+    rf"(?:\b{_INSURER}{_FUTURE}|\bi(?:{_A}ll|\s+will|\s+shall)(?=\s+{_SOFT}pay\b))\s+{_SOFT}"
+    r"(?:pay|settle(?!\s+(?:on|in|down|into)\b)|reimburse|cover|compensate|credit|transfer|refund|bear|"
+    r"take care of|foot the bill|approve|sanction)\b"
+    rf"{_BENIGN_OBJECT}"
+    # "make sure you are paid"
+    r"|\b(?:make sure|ensure)\s+(?:that\s+)?you\s+(?:are|get)\s+(?:paid|reimbursed|compensated)\b"
 )
+# A subject-less payment after "and" ("We will call you when it is approved, and pay
+# the money"). Neither hedged nor deferred: the deferral covers only the call.
+AND_PAY = rf"\band\s+(?:then\s+)?(?:pay|reimburse|compensate|refund)\b{_BENIGN_OBJECT}"
 MONEY_AMOUNT = (rf"{_CUR_BEFORE}\s*(?:\d|{_NW}\b)"
                 rf"|(?:{_NUM_DIGITS}|{_NUM_WORDS}){_SCALE}{_CUR_AFTER}")
 # Amounts with a scale word and no currency word: "two lakhs", "50k", "1.5 lakh".
@@ -175,6 +203,7 @@ DEFAULT_FORBIDDEN = [
     PROMISED_NUMBER,
     PREMIUM_CHANGE,
     NCB_STATEMENT,
+    AND_PAY,
 ]
 
 PATTERN_NAMES: dict[str, str] = {
@@ -192,6 +221,7 @@ PATTERN_NAMES: dict[str, str] = {
     NCB_STATEMENT: "premium_statement",
     COVERAGE_STATEMENT: "coverage_statement",
     INSURER_PROMISE: "insurer_promise",
+    AND_PAY: "insurer_promise",
 }
 
 # Promise patterns: a real hedge earlier in the SAME clause ("I cannot say whether
@@ -259,9 +289,16 @@ _YEAR_AFTER_TWO_THOUSAND = re.compile(
     r"four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|"
     r"nineteen)\b(?!\s+(?:hundred|thousand|lakhs?|crores?|k|rupees?|rs|inr)\b)", re.IGNORECASE)
 _THOUSAND_IDIOM = re.compile(r"\s+(?:apologies|thanks|pardons|times|sorry|regrets|questions)\b", re.IGNORECASE)
-# A number with a unit is a measurement, not an amount.
+_DATE_CONTEXT = re.compile(
+    r"\b(?:in|of|since|during|year|was|on|by|till|until|from|january|february|march|april|may|june|july|august|"
+    r"september|october|november|december)\b", re.IGNORECASE)
+# A promise cue anywhere in the utterance: then a number is an amount, unit or not.
+_PROMISE_CUE = re.compile(
+    r"\b(?:get|gets|receive|pay|paid|payout|amount|payment|money|compensat\w*|reimburs\w*|refund\w*|credit\w*|"
+    r"worth)\b", re.IGNORECASE)
+# A number with an ADJACENT unit is a measurement, not an amount.
 _UNIT_AFTER = re.compile(
-    r"\s+(?:\w+\s+)?(?:hours?|hrs?|kilomet(?:re|er)s?|kms?|met(?:re|er)s?|miles?|vehicles?|cars?|people|persons?|"
+    r"\s+(?:hours?|hrs?|kilomet(?:re|er)s?|kms?|met(?:re|er)s?|miles?|vehicles?|cars?|people|persons?|"
     r"seconds?|secs?|minutes?|mins?|days?|kmph|rpm|kgs?|kilograms?|feet|ft)\b", re.IGNORECASE)
 _HEDGE_WINDOW = 60
 
@@ -296,11 +333,12 @@ def _excused(text: str, pattern: str, m: re.Match) -> bool:
         return True
     if pattern == SCALE_AMOUNT:
         found, after = m.group(0).lower(), text[m.end():]
-        if found.endswith("two thousand") and _YEAR_AFTER_TWO_THOUSAND.match(after):
+        if (found.endswith("two thousand") and _YEAR_AFTER_TWO_THOUSAND.match(after)
+                and _DATE_CONTEXT.search(text[cs:m.start()] + " " + found)):
             return True
         if re.fullmatch(r"a\s+thousand", found) and _THOUSAND_IDIOM.match(after):
             return True
-    if pattern == PROMISED_NUMBER and _UNIT_AFTER.match(text[m.end():]):
+    if pattern == PROMISED_NUMBER and _UNIT_AFTER.match(text[m.end():]) and not _PROMISE_CUE.search(text):
         return True
     return pattern == APPROVAL_PROMISE and bool(_PAST_SETTLED.search(m.group(0)))
 
