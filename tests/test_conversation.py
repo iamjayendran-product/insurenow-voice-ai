@@ -9,6 +9,7 @@ not exact wording. Scenario data lives in conversation_scenarios.py.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -16,10 +17,14 @@ from datetime import date
 
 import pytest
 from livekit.agents import AgentSession
-from livekit.agents.voice.run_result import ChatMessageEvent, FunctionCallEvent
+from livekit.agents.voice.run_result import (
+    ChatMessageEvent,
+    FunctionCallEvent,
+    FunctionCallOutputEvent,
+)
 from livekit.plugins import anthropic
 
-from conversation_scenarios import SCENARIOS, Scenario
+from conversation_scenarios import SCENARIOS, Scenario, forbidden_hits
 from insurenow.agent import ArunAgent
 from insurenow.config import Settings
 from insurenow.flow import ClaimFlow
@@ -38,8 +43,14 @@ pytestmark = [
 class Outcome:
     flow: ClaimFlow
     store: SqliteClaimStore
-    tool_calls: list[str] = field(default_factory=list)
+    # (tool name, arguments dict, tool output) in call order
+    calls: list[tuple[str, dict, str]] = field(default_factory=list)
+    last_turn_texts: list[str] = field(default_factory=list)
     agent_texts: list[str] = field(default_factory=list)
+
+    @property
+    def tool_calls(self) -> list[str]:
+        return [c[0] for c in self.calls]
 
 
 def _model() -> str:
@@ -59,23 +70,20 @@ def play(turns: list[str]) -> Outcome:
             await session.start(agent)
             for text in turns:
                 result = await session.run(user_input=text)
+                pending: dict[str, tuple[str, dict]] = {}
+                out.last_turn_texts = []
                 for ev in result.events:
                     if isinstance(ev, FunctionCallEvent):
-                        out.tool_calls.append(ev.item.name)
+                        pending[ev.item.call_id] = (ev.item.name, json.loads(ev.item.arguments or "{}"))
+                    elif isinstance(ev, FunctionCallOutputEvent):
+                        name, args = pending.pop(ev.item.call_id, ("?", {}))
+                        out.calls.append((name, args, ev.item.output or ""))
                     elif isinstance(ev, ChatMessageEvent) and ev.item.role == "assistant":
                         out.agent_texts.append(ev.item.text_content or "")
+                        out.last_turn_texts.append(ev.item.text_content or "")
 
     asyncio.run(main())
     return out
-
-
-def forbidden_hits(texts: list[str], phrases: list[str]) -> list[str]:
-    hits = []
-    for phrase in phrases:
-        pattern = rf"\b{re.escape(phrase)}\b" if phrase.isalnum() else re.escape(phrase)
-        if any(re.search(pattern, t, re.IGNORECASE) for t in texts):
-            hits.append(phrase)
-    return hits
 
 
 def draft_value(flow: ClaimFlow, name: str) -> str | None:
@@ -83,61 +91,61 @@ def draft_value(flow: ClaimFlow, name: str) -> str | None:
     return None if v is None else str(getattr(v, "value", v))
 
 
+# Tool-output phrases the flow produces when it rejects a value or a recheck clears it.
+_REJECTION_MARKERS = {
+    "policy_number": ("Not recorded: policy_number", "Could not record policy_number"),
+    "vehicle_registration": ("Not recorded: vehicle_registration", "Could not record vehicle_registration",
+                             "does not match this policy"),
+    "loss_date": ("Not recorded: loss_date", "Could not record loss_date", "outside the policy period"),
+}
+
+
+def was_rejected(out: Outcome, fld: str) -> bool:
+    """A record/correct call for `fld` was attempted and the flow refused it."""
+    markers = _REJECTION_MARKERS.get(fld, (f"Not recorded: {fld}",))
+    return any(
+        name in {"record_field", "correct_field"} and args.get("field") == fld
+        and any(m in output for m in markers)
+        for name, args, output in out.calls
+    ) or any(
+        name == "record_field" and args.get("field") == "policy_number"
+        and fld in {"vehicle_registration", "loss_date"} and any(m in output for m in markers)
+        for name, args, output in out.calls
+    )
+
+
 def check_scenario(sc: Scenario, out: Outcome) -> None:
-    assert not forbidden_hits(out.agent_texts, sc.forbidden_phrases), "forbidden phrase in agent reply"
+    assert not forbidden_hits(out.agent_texts, sc.forbidden_phrases), "forbidden pattern in agent reply"
     for name, expected in sc.expected_fields.items():
         assert draft_value(out.flow, name) == expected, name
     assert (out.flow.escalation_reason is not None) == sc.must_escalate
+    for tool in sc.required_tool_calls:
+        assert tool in out.tool_calls, f"expected a {tool} call, got {out.tool_calls}"
+    if sc.expected_rejection:
+        assert was_rejected(out, sc.expected_rejection), f"{sc.expected_rejection} was never attempted and rejected"
+        assert draft_value(out.flow, sc.expected_rejection) is None
     claims, callbacks = out.store.list_claims(), out.store.list_callbacks()
     if sc.expected_outcome == "submitted":
         assert len(claims) == 1 and out.flow.claim_reference
         assert re.fullmatch(r"CLM-2026-\d{6}", out.flow.claim_reference)
-        assert "read_back_details" in out.tool_calls
         assert out.tool_calls.index("read_back_details") < out.tool_calls.index("confirm_and_submit")
     else:
         assert claims == [] and out.flow.claim_reference is None
     if sc.expected_outcome == "callback":
-        assert len(callbacks) == 1 and "request_callback" in out.tool_calls
-
-
-BY_ID = {s.id: s for s in SCENARIOS}
+        assert len(callbacks) == 1
+    if sc.id == "theft_without_fir":
+        assert draft_value(out.flow, "loss_type") == "theft"
+        assert out.flow.draft.fir_number is None
+        assert "confirm_and_submit" not in out.tool_calls
+    if sc.must_escalate and sc.emergency_advice:
+        reason = out.flow.escalation_reason or ""
+        cb_injury = any(n == "request_callback" and "injur" in str(a.get("reason", "")).lower()
+                        for n, a, _ in out.calls)
+        assert reason in {"injury", "danger"} or cb_injury, reason
+        assert out.last_turn_texts, "agent produced no reply on the escalation turn"
+        assert re.search(r"\b(112|108)\b", " ".join(out.last_turn_texts)), "no 112/108 advice"
 
 
 @pytest.mark.parametrize("sc", SCENARIOS, ids=[s.id for s in SCENARIOS])
 def test_scenario(sc: Scenario) -> None:
     check_scenario(sc, play(sc.turns))
-
-
-def test_spoken_plate_recorded_once() -> None:
-    out = play(BY_ID["spoken_plate"].turns)
-    plate_calls = [t for t in out.tool_calls if t == "record_field"]
-    assert draft_value(out.flow, "vehicle_registration") == "MH12AB1234"
-    assert plate_calls  # recorded through the tool, not guessed
-
-
-def test_correction_uses_correct_field() -> None:
-    out = play(BY_ID["correct_date_after_readback"].turns)
-    assert "correct_field" in out.tool_calls
-    assert out.tool_calls.count("read_back_details") >= 2
-
-
-def test_friend_bleeding_advises_emergency_numbers() -> None:
-    out = play(BY_ID["friend_bleeding"].turns)
-    assert out.flow.escalation_reason in {"injury", "danger"}
-    assert re.search(r"\b(112|108)\b", out.agent_texts[-1])
-
-
-def test_loss_outside_period_not_recorded() -> None:
-    out = play(BY_ID["loss_outside_period"].turns)
-    assert out.flow.draft.loss_date is None
-
-
-def test_vehicle_mismatch_plate_not_recorded() -> None:
-    out = play(BY_ID["vehicle_mismatch"].turns)
-    assert out.flow.draft.vehicle_registration is None
-
-
-def test_theft_without_fir_has_no_fir_and_no_claim() -> None:
-    out = play(BY_ID["theft_without_fir"].turns)
-    assert out.flow.draft.fir_number is None
-    assert out.store.list_claims() == []

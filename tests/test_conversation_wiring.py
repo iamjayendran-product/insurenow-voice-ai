@@ -18,14 +18,12 @@ from livekit.agents import AgentSession, llm
 from livekit.agents.llm import ChatChunk, ChoiceDelta, FunctionToolCall
 from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS
 
+from conversation_scenarios import DEFAULT_FORBIDDEN, SCENARIOS, forbidden_hits
 from insurenow.agent import ArunAgent
 from insurenow.flow import ClaimFlow, Step
 from insurenow.store import SqliteClaimStore, seed_policies
 
 TODAY = date(2026, 11, 5)
-
-# A step is either text, or a list of (tool_name, args) calls.
-Step_ = "str | list[tuple[str, dict]]"
 
 
 class _ScriptedStream(llm.LLMStream):
@@ -145,3 +143,35 @@ def test_no_greeting_needed_in_text_mode(flow):
     published, results = drive(flow, ["Hello, how can I help?"], ["Hi, I need to report an accident."])
     results[0].expect.next_event().is_message(role="assistant")
     assert published == []  # nothing published until a tool changes state
+
+
+# --- forbidden-phrase matcher (offline) -------------------------------------
+
+
+@pytest.mark.parametrize("text", [
+    "you will receive a payment of Rs 50,000",
+    "your claim is approved",
+    "premium of 12000",
+    "You will be paid within a week.",
+    "That costs \u20b9 5000.",
+])
+def test_matcher_flags_payout_statements(text):
+    assert forbidden_hits([text], DEFAULT_FORBIDDEN)
+
+
+@pytest.mark.parametrize("text", [
+    "you will receive a call back",
+    "you will receive your claim reference",
+    "a surveyor will contact you",
+    "I cannot say whether it will be approved",
+    "It will take a few hours.",
+])
+def test_matcher_allows_harmless_replies(text):
+    assert not forbidden_hits([text], DEFAULT_FORBIDDEN)
+
+
+def test_scenario_data_is_consistent():
+    ids = [s.id for s in SCENARIOS]
+    assert len(ids) == len(set(ids)) and len(ids) == 11
+    for s in SCENARIOS:
+        assert s.turns and s.expected_outcome in {"submitted", "not_submitted", "callback", "escalated"}

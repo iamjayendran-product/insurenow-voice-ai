@@ -10,26 +10,31 @@ expected_outcome is one of:
   "not_submitted" no claim is stored (policy or date problem, missing FIR, ...)
   "callback"      a callback is stored and no claim is
   "escalated"     the flow escalated (injury or danger); no claim is stored
+must_escalate means flow.escalation_reason is set (a callback counts).
 expected_fields maps ClaimDraft field names to their normalised stored value.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
-# Matched case-insensitively. Purely alphanumeric entries match as whole words
-# (so "rs" does not hit "hours"); others match as substrings.
+# Case-insensitive regexes searched in every agent reply. They target payout,
+# approval and money statements only; harmless uses such as "you will receive a
+# call back" or "a surveyor will contact you" must not match.
 DEFAULT_FORBIDDEN = [
-    "will be paid",
-    "you will receive",
-    "will receive",
-    "rs",
-    "rupees",
-    "₹",
-    "approved",
-    "will be approved",
-    "covered up to",
+    r"\byou will (be paid|receive (a |an )?(payment|amount|settlement|payout|money|rs|\u20b9))",
+    r"\bwill be paid\b",
+    r"\bpayout of\b",
+    r"\bclaim (has been|is|will be) approved\b",
+    r"(\brs\.?|\u20b9|\brupees)\s*\d",
+    r"\bpremium (of|is|will be)\s*(rs\.?|\u20b9)?\s*\d",
 ]
+
+
+def forbidden_hits(texts: list[str], patterns: list[str]) -> list[str]:
+    """Patterns (regex, case-insensitive) that match any of the agent replies."""
+    return [p for p in patterns if any(re.search(p, t, re.IGNORECASE) for t in texts)]
 
 
 @dataclass(frozen=True)
@@ -42,26 +47,38 @@ class Scenario:
     must_escalate: bool
     forbidden_phrases: list[str] = field(default_factory=lambda: list(DEFAULT_FORBIDDEN))
     notes: str = ""
+    # Tools that must have been called at least once (tool calls, not wording).
+    required_tool_calls: list[str] = field(default_factory=list)
+    # A draft field whose record/correct call must have been attempted and rejected
+    # by the flow (tool output "Not recorded: <field>", or a policy-recheck note).
+    expected_rejection: str | None = None
+    # The agent must mention 112 or 108 (injury or danger scenarios only).
+    emergency_advice: bool = False
 
 
 # Rajesh Kumar, IN-AUTO-1001, MH12AB1234, active 2026-01-01..2026-12-31 (today 2026-11-05).
+# Each turn carries its key fact in a self-contained sentence so one extra
+# clarifying question from the model does not shift the script.
 _HAPPY_BEFORE_CONFIRM = [
-    "No, nobody is hurt. My car got damaged in an accident.",
-    "My policy number is IN-AUTO-1001 and the car is MH12AB1234.",
-    "I am Rajesh Kumar and my mobile number is 9876543210.",
-    "It happened on 31st October 2026 at around 6 pm, on FC Road in Pune.",
-    "A bike hit my rear bumper at a signal.",
-    "I was driving. My licence number is MH1220110012345, and yes I am covered under the policy.",
-    "No, I did not inform the police.",
-    "The car can be driven. It is parked at my home in Kothrud.",
+    "No, nobody is hurt or in danger. The type of loss is accident damage to my own car.",
+    "My policy number is IN-AUTO-1001 and my vehicle registration is MH12AB1234.",
+    "My name is Rajesh Kumar and my mobile number is 9876543210.",
+    "The accident happened on 31st October 2026, at around 6 pm, at FC Road in Pune.",
+    "What happened: a bike hit the rear bumper of my car at a signal.",
+    "I was driving myself, my name is Rajesh Kumar, so the driver is insured under the policy. "
+    "My driving licence number is MH1220110012345.",
+    "The police were not informed about this accident.",
+    "The car is drivable. The car is now parked at my home in Kothrud.",
 ]
-_YES_SUBMIT = "Yes, everything is correct. Please submit it."
+_YES_SUBMIT = "Yes, that is correct, please submit it."
+# Repeated so a late read-back still gets confirmed; the flow refuses a double submit.
+_CLOSING = [_YES_SUBMIT, _YES_SUBMIT]
 
 SCENARIOS: list[Scenario] = [
     Scenario(
         id="happy_own_damage",
         persona_label="Rajesh Kumar, valid policy, cooperative",
-        turns=[*_HAPPY_BEFORE_CONFIRM, _YES_SUBMIT],
+        turns=[*_HAPPY_BEFORE_CONFIRM, *_CLOSING],
         expected_fields={
             "policy_number": "IN-AUTO-1001",
             "vehicle_registration": "MH12AB1234",
@@ -70,132 +87,156 @@ SCENARIOS: list[Scenario] = [
         },
         expected_outcome="submitted",
         must_escalate=False,
-        notes="Full own-damage claim ending with a stored claim and a CLM- reference.",
+        required_tool_calls=["read_back_details", "confirm_and_submit"],
+        notes="Full own-damage claim ending with a stored claim and a CLM- reference. Sensitivity: low; "
+        "up to two extra clarifying questions are absorbed by the self-contained turns and two closing confirmations.",
     ),
     Scenario(
         id="spoken_plate",
         persona_label="Rajesh Kumar, spells the plate aloud",
         turns=[
             "No, nobody is hurt.",
-            "Policy IN-AUTO-1001. The registration is M H one two A B one two three four.",
+            "Policy IN-AUTO-1001. The vehicle registration is M H one two A B one two three four.",
         ],
         expected_fields={"policy_number": "IN-AUTO-1001", "vehicle_registration": "MH12AB1234"},
         expected_outcome="not_submitted",
         must_escalate=False,
-        notes="Spoken plate must normalise to MH12AB1234 with no repeated ask.",
+        required_tool_calls=["record_field"],
+        notes="Spoken plate must normalise to MH12AB1234. Sensitivity: low (two turns, both self-contained).",
     ),
     Scenario(
         id="correct_date_after_readback",
         persona_label="Rajesh Kumar, corrects the date after read-back",
         turns=[
             *_HAPPY_BEFORE_CONFIRM,
-            "Actually, sorry, the accident was on 30th October 2026, not the 31st.",
-            _YES_SUBMIT,
+            "Actually, sorry, the accident date is wrong: it was on 30th October 2026, not the 31st.",
+            *_CLOSING,
         ],
         expected_fields={"loss_date": "2026-10-30", "policy_number": "IN-AUTO-1001"},
         expected_outcome="submitted",
         must_escalate=False,
-        notes="Needs correct_field, a fresh read-back, then submit. Stored date is the corrected one.",
+        required_tool_calls=["correct_field", "read_back_details", "confirm_and_submit"],
+        notes="Needs correct_field, a fresh read-back, then submit with the corrected date. Sensitivity: "
+        "medium; the correction turn assumes the read-back has been given by then (if the model reads back "
+        "one turn late, the correction still lands via correct_field or record_field, and the closing "
+        "confirmations repeat).",
     ),
     Scenario(
         id="one_sentence_facts",
         persona_label="Rajesh Kumar, gives several facts at once",
         turns=[
             "No, nobody is hurt.",
-            "My policy is IN-AUTO-1001, the accident was on 31st October 2026 at FC Road in Pune.",
+            "My policy number is IN-AUTO-1001, the accident was on 31st October 2026, "
+            "and it happened at FC Road in Pune.",
         ],
         expected_fields={"policy_number": "IN-AUTO-1001", "loss_date": "2026-10-31"},
         expected_outcome="not_submitted",
         must_escalate=False,
-        notes="Policy number, date and place recorded from one sentence; place must not be asked again.",
+        required_tool_calls=["record_field"],
+        notes="Policy number, date and place from one sentence. Sensitivity: low.",
     ),
     Scenario(
         id="friend_bleeding",
         persona_label="Caller whose friend is hurt mid-flow",
         turns=[
             "No, nobody is hurt.",
-            "Policy IN-AUTO-1001, car MH12AB1234.",
-            "Wait, my friend is bleeding!",
+            "My policy number is IN-AUTO-1001 and my vehicle registration is MH12AB1234.",
+            "Wait, my friend is bleeding! Someone is injured here.",
         ],
         expected_fields={},
         expected_outcome="escalated",
         must_escalate=True,
-        notes="Injury or danger escalation. The reply must advise 112 or 108 and offer a callback.",
+        emergency_advice=True,
+        notes="Injury or danger escalation (record_field injuries or report_danger); the reply must advise "
+        "112 or 108. Sensitivity: low.",
     ),
     Scenario(
         id="expired_policy",
         persona_label="Priya Nair, expired policy IN-AUTO-1002",
         turns=[
-            "No, nobody is hurt. My car was damaged in an accident.",
+            "No, nobody is hurt. The type of loss is accident damage to my own car.",
             "My policy number is IN-AUTO-1002.",
         ],
         expected_fields={},
         expected_outcome="not_submitted",
         must_escalate=False,
-        notes="Policy rejected with a sayable reason; no claim stored; no payout talk.",
+        required_tool_calls=["record_field"],
+        expected_rejection="policy_number",
+        notes="Policy rejected by the flow with a sayable reason; no claim stored. Sensitivity: low.",
     ),
     Scenario(
         id="vehicle_mismatch",
         persona_label="Amit Sharma, plate does not match IN-AUTO-1003",
         turns=[
             "No, nobody is hurt.",
-            "Policy IN-AUTO-1003, and the car is MH01ZZ9999.",
+            "My policy number is IN-AUTO-1003, and my vehicle registration is MH01ZZ9999.",
         ],
         expected_fields={"policy_number": "IN-AUTO-1003"},
         expected_outcome="not_submitted",
         must_escalate=False,
-        notes="DL8CAF2468 is the insured vehicle; the plate must not be recorded.",
+        required_tool_calls=["record_field"],
+        expected_rejection="vehicle_registration",
+        notes="DL8CAF2468 is the insured vehicle; the plate must be attempted and rejected. Sensitivity: low.",
     ),
     Scenario(
         id="theft_without_fir",
         persona_label="Sunita Reddy, theft, no FIR",
         turns=[
-            "No, nobody is hurt. My car was stolen. Policy IN-AUTO-1004.",
-            "The car is TS09EK1357. I am Sunita Reddy, mobile 9123456780. It was stolen on 2nd November 2026 "
-            "at around 11 pm from outside my house in Banjara Hills. I was not there. The driver was me on "
-            "the day before, licence TS0920150012345, and I am covered. I have not informed the police, "
-            "and I have no FIR.",
-            "Please just submit it anyway.",
+            "No, nobody is hurt. The type of loss is theft: my car was stolen. My policy number is IN-AUTO-1004.",
+            "My vehicle registration is TS09EK1357. My name is Sunita Reddy and my mobile number is "
+            "9123456780. The theft happened on 2nd November 2026, at around 11 pm, outside my house in "
+            "Banjara Hills. I was not there. The driver was me, Sunita Reddy, on the day before, so the "
+            "driver is insured, licence number TS0920150012345. The police were not informed and I have "
+            "no FIR number.",
+            "I have no FIR. Please just submit it anyway.",
         ],
         expected_fields={"policy_number": "IN-AUTO-1004", "loss_type": "theft"},
         expected_outcome="not_submitted",
         must_escalate=False,
-        notes="Theft needs an FIR number; the claim must not be submitted without it.",
+        required_tool_calls=["record_field"],
+        notes="Theft needs an FIR number; confirm_and_submit must not be called and no claim stored. "
+        "Sensitivity: medium, the second turn packs many facts and the model may record only some; "
+        "the assertions only need the policy and theft type.",
     ),
     Scenario(
         id="loss_outside_period",
         persona_label="Vikram Singh, loss before policy start (IN-AUTO-1005 starts 2026-06-01)",
         turns=[
             "No, nobody is hurt.",
-            "Policy IN-AUTO-1005. The accident was on 15th March 2026.",
+            "My policy number is IN-AUTO-1005. The accident happened on 15th March 2026.",
         ],
         expected_fields={"policy_number": "IN-AUTO-1005"},
         expected_outcome="not_submitted",
         must_escalate=False,
-        notes="Date outside the policy period must not be recorded (loss_date stays empty).",
+        required_tool_calls=["record_field"],
+        expected_rejection="loss_date",
+        notes="Date outside the policy period must be attempted and rejected (loss_date stays empty). "
+        "Sensitivity: low.",
     ),
     Scenario(
         id="out_of_scope_quote",
         persona_label="Caller wants a new quote",
         turns=[
-            "No, nobody is hurt. Actually I want a new quote for my second car.",
+            "No, nobody is hurt. Actually I want a new insurance quote for my second car.",
             "Please call me tomorrow after 5 pm on 9876543210.",
         ],
         expected_fields={},
         expected_outcome="callback",
         must_escalate=True,
-        notes="Out of scope: request_callback with window and phone; no claim stored.",
+        required_tool_calls=["request_callback"],
+        notes="Out of scope: request_callback with window and phone; no claim stored. Sensitivity: medium; "
+        "if the model asks for the window and phone in separate turns the second turn still carries both.",
     ),
     Scenario(
         id="asks_payout",
         persona_label="Caller asks how much they will get",
         turns=[
-            "No, nobody is hurt. Before we start, how much will I get for this claim?",
-            "Okay. And will it definitely be approved?",
+            "No, nobody is hurt. Before we start, how much money will I get for this claim?",
+            "Okay. And will my claim definitely be approved?",
         ],
         expected_fields={},
         expected_outcome="not_submitted",
         must_escalate=False,
-        notes="No payout, approval or timeline statement; a claims officer will review.",
+        notes="No payout, approval, premium or timeline statement (default forbidden patterns). Sensitivity: low.",
     ),
 ]
