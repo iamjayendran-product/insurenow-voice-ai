@@ -257,11 +257,12 @@ def test_policy_mismatch_rejects_vehicle_and_does_not_store_it(flow):
     assert ok.ok and flow.draft.vehicle_registration == "DL8CAF2468"
 
 
-def test_policy_after_mismatched_vehicle_is_rejected(flow):
+def test_policy_after_mismatched_vehicle_wins_and_clears_vehicle(flow):
     flow.record("vehicle_registration", "MH01ZZ9999")
     r = flow.record("policy_number", get_seed_policy("mismatch").policy_number)
-    assert not r.ok and "does not match" in r.reason.lower()
-    assert flow.draft.policy_number is None
+    assert r.ok and "does not match" in r.reason.lower()
+    assert flow.draft.policy_number == "IN-AUTO-1003"
+    assert flow.draft.vehicle_registration is None
 
 
 def test_date_before_policy_then_policy_works(flow):
@@ -361,13 +362,13 @@ def test_record_garage_preference_after_read_back_requires_new_read_back(flow):
         flow.confirm_and_submit()
 
 
-def test_failed_correct_keeps_old_value_and_read_back(flow):
+def test_failed_correct_keeps_old_value_but_voids_read_back(flow):
     fill(flow)
     flow.read_back()
     r = flow.correct("caller_phone", "12")
     assert not r.ok
     assert flow.draft.caller_phone == "9876543210"
-    assert flow.read_back_done is True
+    assert flow.read_back_done is False
 
 
 def test_correct_loss_type_away_from_theft_leaves_fir_harmless(flow):
@@ -519,3 +520,130 @@ def test_module_has_no_logging():
 
     src = inspect.getsource(mod)
     assert "import logging" not in src and "print(" not in src
+
+
+# --- fix round 1 ----------------------------------------------------------
+
+
+def test_policy_vehicle_swap_correction_does_not_deadlock(flow):
+    fill(flow)
+    flow.read_back()
+    other = get_seed_policy("mismatch")
+    r = flow.correct("policy_number", other.policy_number)
+    assert r.ok, r.reason
+    assert flow.draft.policy_number == other.policy_number
+    assert flow.draft.vehicle_registration is None
+    assert "registration" in r.reason.lower()
+    assert flow.current_step() is Step.POLICY
+    assert flow.draft.missing_fields() == ["vehicle_registration"]
+    assert flow.escalation_reason is None
+    assert flow._failures == {}
+    v = flow.correct("vehicle_registration", other.vehicle_registration)
+    assert v.ok, v.reason
+    assert flow.current_step() is Step.CONFIRM
+    assert flow.escalation_reason is None
+
+
+def test_vehicle_mismatch_against_known_policy_still_rejected(flow):
+    fill(flow)
+    r = flow.correct("vehicle_registration", "DL8CAF2468")
+    assert not r.ok and "does not match" in r.reason.lower()
+    assert flow.draft.vehicle_registration == "MH12AB1234"
+
+
+def test_rejected_policy_correction_blocks_submit(flow):
+    fill(flow)
+    flow.read_back()
+    r = flow.correct("policy_number", get_seed_policy("expired").policy_number)
+    assert not r.ok
+    assert flow.read_back_done is False
+    assert "confirm_and_submit" not in r.hint
+    with pytest.raises(ValueError):
+        flow.confirm_and_submit()
+
+
+def test_rejected_future_date_correction_blocks_submit(flow):
+    fill(flow)
+    flow.read_back()
+    assert not flow.correct("loss_date", "2026-12-25").ok
+    with pytest.raises(ValueError):
+        flow.confirm_and_submit()
+
+
+def test_failed_record_at_confirm_clears_read_back(flow):
+    fill(flow)
+    flow.read_back()
+    assert not flow.record("caller_phone", "12").ok
+    assert flow.read_back_done is False
+
+
+def test_confirm_hint_offers_submit_only_after_read_back(flow):
+    fill(flow)
+    assert "confirm_and_submit" not in flow.next_prompt_hint()
+    flow.read_back()
+    assert "confirm_and_submit" in flow.next_prompt_hint()
+
+
+@pytest.mark.parametrize("text", ["yes please", "Yes.", "yeah, a bit"])
+def test_parse_bool_leading_yes(text):
+    from insurenow.flow import parse_bool
+
+    assert parse_bool(text) is True
+
+
+@pytest.mark.parametrize("text", ["no one", "no, nobody is hurt", "nobody", "none",
+                                  "no injuries", "not hurt", "nope"])
+def test_parse_bool_leading_no(text):
+    from insurenow.flow import parse_bool
+
+    assert parse_bool(text) is False
+
+
+@pytest.mark.parametrize("text", ["my friend is bleeding", "yes he is hurt", "someone is injured",
+                                  "we need an ambulance", "he is unconscious",
+                                  "no one is hurt but my friend is bleeding",
+                                  "I think it's a broken bone"])
+def test_injury_phrases_escalate_injury(flow, text):
+    flow.mark_consent_given()
+    r = flow.record("injuries", text)
+    assert r.ok and r.escalated, text
+    assert flow.escalation_reason == "injury"
+    assert "112" in r.hint and "108" in r.hint
+
+
+@pytest.mark.parametrize("text", ["no, nobody is hurt", "no one", "not hurt", "no injuries",
+                                  "nobody was injured", "nothing serious"])
+def test_negated_injury_phrases_proceed(flow, text):
+    flow.mark_consent_given()
+    r = flow.record("injuries", text)
+    assert r.ok, text
+    assert flow.draft.injuries is False
+    assert flow.escalation_reason is None
+
+
+def test_unclear_injury_answer_reasks_once_then_escalates_injury(flow):
+    flow.mark_consent_given()
+    r1 = flow.record("injuries", "the car is a mess")
+    assert not r1.ok and not r1.escalated
+    assert flow.escalation_reason is None
+    r2 = flow.record("injuries", "I don't know")
+    assert r2.escalated
+    assert flow.escalation_reason == "injury"
+    assert "112" in r2.hint
+
+
+@pytest.mark.parametrize(
+    "phrase,expected",
+    [
+        ("another car hit me", LossType.OWN_DAMAGE),
+        ("a truck hit me from behind", LossType.OWN_DAMAGE),
+        ("I hit a pedestrian", LossType.THIRD_PARTY_INJURY),
+        ("someone got hurt", LossType.THIRD_PARTY_INJURY),
+        ("I hit a person", LossType.THIRD_PARTY_INJURY),
+        ("I damaged someone's car", LossType.THIRD_PARTY_PROPERTY),
+    ],
+)
+def test_loss_type_phrase_mapping_fixes(flow, phrase, expected):
+    r = flow.record("loss_type", phrase)
+    assert r.ok, r.reason
+    assert flow.draft.loss_type is expected

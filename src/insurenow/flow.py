@@ -98,12 +98,23 @@ _LABELS: dict[str, str] = {
 }
 
 _YES = frozenset({"yes", "y", "true", "yeah", "yep", "yup"})
-_NO = frozenset({"no", "n", "false", "nope", "nah"})
+_NO = frozenset({"no", "n", "false", "nope", "nah", "none", "nobody", "noone"})
+_NO_PHRASE = re.compile(r"^not (hurt|injured)\b")
 
-# Checked in order; first match wins (third party before generic "damage").
+# Injury answers: these words mean "yes, someone is hurt" unless negated just before.
+_INJURY_PREFIXES = ("hurt", "injur", "bleed", "ambulance", "unconscious", "hospital",
+                    "fractur", "wound", "dead", "died", "killed", "serious")
+_NEGATORS = frozenset({"not", "no", "nobody", "noone", "none", "nothing", "never", "isn't",
+                       "wasn't", "aren't", "weren't", "didn't", "nobody's"})
+_NEGATION_WINDOW = 3
+MAX_UNCLEAR_SAFETY = 2
+
+# Checked in order; first match wins (injury before property, third party before
+# generic damage). "another car hit me" is the caller's own damage.
 _LOSS_TYPE_PATTERNS: tuple[tuple[str, LossType], ...] = (
-    (r"\bthird party\b.*\b(injur|hurt)", LossType.THIRD_PARTY_INJURY),
-    (r"\bthird party\b|\bsomeone( else)?'?s\b|\banother (car|vehicle)\b", LossType.THIRD_PARTY_PROPERTY),
+    (r"\bthird party\b.*\b(injur|hurt)|\bpedestrian\b|\bhit (a |an )?(person|man|woman|child|kid|cyclist)\b"
+     r"|\bsomeone (got|was|is|has been) (hurt|injured)\b", LossType.THIRD_PARTY_INJURY),
+    (r"\bthird party\b|\bsomeone( else)?'?s\b", LossType.THIRD_PARTY_PROPERTY),
     (r"\b(theft|stolen|stole)\b", LossType.THEFT),
     (r"\b(fire|burn\w*)\b", LossType.FIRE),
     (r"\b(flood\w*|water)\b", LossType.FLOOD),
@@ -154,13 +165,41 @@ def _canonical_policy_number(text: str) -> str:
     return "-".join(m.groups()) if m else re.sub(r"\s+", "", text).upper()
 
 
+def _tokens(text: str) -> list[str]:
+    return re.findall(r"[a-z']+", text.lower().replace("’", "'"))
+
+
 def parse_bool(text: str) -> bool | None:
-    word = re.sub(r"[^a-z]", "", text.strip().lower())
-    if word in _YES:
+    """Leading yes/no decides ("yes please", "no, nobody is hurt", "no one")."""
+    words = _tokens(text)
+    if not words:
+        return None
+    if words[0] in _YES:
         return True
-    if word in _NO:
+    if words[0] in _NO or _NO_PHRASE.match(" ".join(words)):
         return False
     return None
+
+
+def _is_injury_word(words: list[str], i: int) -> bool:
+    if words[i].startswith(_INJURY_PREFIXES):
+        return True
+    return words[i] == "broken" and i + 1 < len(words) and words[i + 1].startswith("bone")
+
+
+def _negated(words: list[str], i: int) -> bool:
+    return any(w in _NEGATORS for w in words[max(0, i - _NEGATION_WINDOW):i])
+
+
+def parse_injuries(text: str) -> bool | None:
+    """Fail safe: any non-negated injury word means yes, whatever came first."""
+    words = _tokens(text)
+    hits = [i for i in range(len(words)) if _is_injury_word(words, i)]
+    if any(not _negated(words, i) for i in hits):
+        return True
+    if hits:
+        return False
+    return parse_bool(text)
 
 
 def parse_loss_type(text: str) -> LossType | None:
@@ -195,7 +234,7 @@ class ClaimFlow:
             "driver_licence": lambda v: _from_validation(validate_licence(v)),
             "loss_date": self._handle_loss_date,
             "loss_type": self._handle_loss_type,
-            "injuries": self._handle_bool,
+            "injuries": self._handle_injuries,
             "police_informed": self._handle_bool,
             "driver_is_insured": self._handle_bool,
             "drivable": self._handle_bool,
@@ -239,7 +278,10 @@ class ClaimFlow:
 
     def _register_failure(self, name: str) -> None:
         self._failures[name] = self._failures.get(name, 0) + 1
-        if self._failures[name] >= MAX_FAILURES:
+        if name == "injuries":  # fail safe: an unclear safety answer is never "validation"
+            if self._failures[name] >= MAX_UNCLEAR_SAFETY:
+                self._escalate("injury")
+        elif self._failures[name] >= MAX_FAILURES:
             self._escalate("validation")
 
     def _reset_failures(self, name: str) -> None:
@@ -252,6 +294,9 @@ class ClaimFlow:
 
     def _mark_read_back(self) -> None:
         self.read_back_done = True
+
+    def _invalidate_read_back(self) -> None:
+        self.read_back_done = False
 
     def _set_reference(self, reference: str) -> None:
         self.claim_reference = reference
@@ -267,8 +312,11 @@ class ClaimFlow:
             return self._result(False, field, None, f"unknown field '{field}'")
         if self.claim_reference is not None:
             return self._result(False, field, None, "The claim has already been submitted.")
+        at_confirm = self.current_step() is Step.CONFIRM
         outcome = self._handlers.get(field, self._handle_text)(text)
         if not outcome.ok:
+            if at_confirm:  # the caller disowned something; never submit the old read-back
+                self._invalidate_read_back()
             self._register_failure(field)
             return self._result(False, field, None, outcome.reason)
         self._reset_failures(field)
@@ -279,7 +327,8 @@ class ClaimFlow:
         return self._result(True, field, outcome.shown, outcome.note)
 
     def correct(self, field: str, value: str) -> RecordResult:
-        """Same rules as record(); any success clears the read-back so it must be redone."""
+        """Same rules as record(). Any correction, even a rejected one, voids the read-back."""
+        self._invalidate_read_back()
         return self.record(field, value)
 
     def _result(self, ok: bool, field: str, value: str | None, reason: str | None) -> RecordResult:
@@ -300,6 +349,13 @@ class ClaimFlow:
         parsed = parse_bool(text)
         if parsed is None:
             return _fail("Sorry, was that a yes or a no?")
+        return _Outcome(True, parsed, "yes" if parsed else "no")
+
+    @staticmethod
+    def _handle_injuries(text: str) -> _Outcome:
+        parsed = parse_injuries(text)
+        if parsed is None:
+            return _fail("Sorry, I need to be sure: is anyone hurt at all?")
         return _Outcome(True, parsed, "yes" if parsed else "no")
 
     @staticmethod
@@ -337,14 +393,26 @@ class ClaimFlow:
                 "I could not find a policy with that number. "
                 "Please check your policy document and read it out again."
             )
-        # Period is checked against the loss date below, not here, so a policy
-        # that lapsed after the incident is not wrongly refused.
-        vehicle = self.draft.vehicle_registration or policy.vehicle_registration
-        ok, why = policy.covers(policy.start_date, vehicle)
+        # Status only here; the period is checked against the loss date below, so
+        # a policy that lapsed after the incident is not wrongly refused.
+        ok, why = policy.covers(policy.start_date, policy.vehicle_registration)
         if not ok:
             return _fail(_sayable(why))
         self._set_policy(policy)
-        return _Outcome(True, policy.policy_number, policy.policy_number, note=self._recheck_loss_date(policy))
+        notes = [n for n in (self._recheck_vehicle(policy), self._recheck_loss_date(policy)) if n]
+        return _Outcome(True, policy.policy_number, policy.policy_number, note=" ".join(notes) or None)
+
+    def _recheck_vehicle(self, policy: Policy) -> str | None:
+        """The newest policy wins; a stored vehicle that does not match it is cleared."""
+        if self.draft.vehicle_registration is None:
+            return None
+        if policy.covers(policy.start_date, self.draft.vehicle_registration)[0]:
+            return None
+        self._clear_field("vehicle_registration")
+        return (
+            "Policy found, but the vehicle registration I had does not match this policy. "
+            "Please ask for the vehicle registration number again."
+        )
 
     def _recheck_loss_date(self, policy: Policy) -> str | None:
         if self.draft.loss_date is None:
