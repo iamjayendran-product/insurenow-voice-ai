@@ -6,6 +6,7 @@ import pytest
 from insurenow.validators import (
     ValidationResult,
     normalize_spoken,
+    validate_fir,
     validate_licence,
     validate_loss_date,
     validate_phone,
@@ -173,3 +174,26 @@ def test_loss_date_leap_day():
     r = validate_loss_date("29 February 2028", date(2028, 6, 1), date(2028, 1, 1), date(2028, 12, 31))
     assert r.ok and r.value == "2028-02-29"
     assert not validate_loss_date("29 February 2027", date(2028, 6, 1), date(2027, 1, 1), date(2028, 12, 31)).ok
+
+
+# --- FIR number ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("FIR 123/2026", "FIR 123/2026"),
+    ("123/2026", "123/2026"),
+    ("0456-2026", "0456-2026"),
+    ("fir no. 77 of 2026", "FIR NO 77 OF 2026"),
+])
+def test_validate_fir_accepts_identifiers(text, expected):
+    r = validate_fir(text)
+    assert r.ok and r.value == expected
+
+
+@pytest.mark.parametrize("text", [
+    "", "   ", "none", "no FIR", "not filed", "not yet provided", "I have no FIR number",
+    "pending", "unknown", "12", "x" * 60 + "1",
+])
+def test_validate_fir_rejects_non_numbers(text):
+    r = validate_fir(text)
+    assert not r.ok and r.reason

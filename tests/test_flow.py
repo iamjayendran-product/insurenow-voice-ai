@@ -323,6 +323,22 @@ def test_theft_cannot_reach_confirm_without_fir(flow):
     assert flow.current_step() is Step.CONFIRM
 
 
+def test_theft_non_answer_is_not_accepted_as_fir(flow):
+    fill(
+        flow,
+        policy_number="IN-AUTO-1004",
+        vehicle_registration="TS09EK1357",
+        loss_type="my car was stolen",
+        police_informed="no",
+        drivable="no",
+    )
+    assert flow.current_step() is Step.POLICE
+    result = flow.record("fir_number", "not filed yet")
+    assert not result.ok
+    assert flow.draft.fir_number is None
+    assert flow.current_step() is Step.POLICE
+
+
 def test_third_party_injury_needs_fir_even_if_police_not_informed(flow):
     fill(flow, loss_type="third party injury")
     assert flow.current_step() is Step.POLICE

@@ -124,3 +124,27 @@ def validate_licence(text: str) -> ValidationResult:
     return _fail(
         "A driving licence number has 15 characters: two letters, then 13 digits."
     )
+
+
+_FIR_CHARS_RE = re.compile(r"[A-Z0-9][A-Z0-9 /\-]*")
+
+
+def validate_fir(text: str) -> ValidationResult:
+    """An FIR number is an identifier such as 'FIR 123/2026': it must contain a digit.
+
+    Free-text non-answers ("none", "not filed", "I have no FIR") carry no digit and
+    are rejected, so they can never stand in for the number a theft claim needs.
+    """
+    def clean(raw: str) -> str:
+        return re.sub(r"\s+", " ", re.sub(r"[.,]", "", raw.upper())).strip()
+
+    value = clean(text or "")
+    if not any(c.isdigit() for c in value):
+        value = clean(normalize_spoken(text or ""))  # "one two three slash 2026"
+    if 3 <= len(value) <= 40 and any(c.isdigit() for c in value) and _FIR_CHARS_RE.fullmatch(value):
+        return _ok(value)
+    return _fail(
+        "That does not look like an FIR number. It is the number on the police report, "
+        "for example 123/2026. If the caller has no FIR yet, record police_informed as no "
+        "and do not record an FIR number."
+    )
