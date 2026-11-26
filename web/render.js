@@ -24,7 +24,7 @@ const REASONS = {
   validation: "some details could not be verified",
   caller_request: "you asked for a callback",
   distressed: "you seemed to need extra support",
-  out_of_scope: "this is outside what Arun can help with",
+  out_of_scope: "this is outside what David can help with",
 };
 const EMERGENCY = new Set(["injury", "danger"]);
 
@@ -216,10 +216,10 @@ export function createTranscript(container, announcer) {
   return {
     upsert(id, role, text, final) {
       if (!text) return;
-      const who = role === "user" ? "You" : "Arun";
+      const who = role === "user" ? "You" : "David";
       let s = segs.get(id);
       if (!s) {
-        const row = el("div", `turn ${role === "user" ? "user" : "arun"}`);
+        const row = el("div", `turn ${role === "user" ? "user" : "david"}`);
         row.append(el("span", "who", who));
         const body = el("span", "text", "");
         row.append(body);
@@ -247,7 +247,7 @@ export function createTranscript(container, announcer) {
 
 const STATUS_LABELS = {
   idle: "Idle", connecting: "Connecting", connected: "Connected",
-  speaking: "Arun is speaking", ended: "Call ended", error: "Error",
+  speaking: "David is speaking", ended: "Call ended", error: "Error",
 };
 export function setStatus(pill, status) {
   pill.textContent = STATUS_LABELS[status] || status;

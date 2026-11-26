@@ -1,4 +1,4 @@
-"""Offline tests for the Arun agent: tools, state publishing, prompt rules, session factory.
+"""Offline tests for the David agent: tools, state publishing, prompt rules, session factory.
 
 No network and no API keys: tools are invoked directly on the bound FunctionTool
 (livekit-agents 1.8.11 binds @function_tool methods to the instance, and calling
@@ -12,7 +12,7 @@ from datetime import date
 
 import pytest
 
-from insurenow.agent import GREETING, SYSTEM_PROMPT, ArunAgent, build_session, state_snapshot
+from insurenow.agent import GREETING, SYSTEM_PROMPT, DavidAgent, build_session, state_snapshot
 from insurenow.config import Settings
 from insurenow.flow import ClaimFlow, Step
 from insurenow.store import SqliteClaimStore, seed_policies
@@ -62,7 +62,7 @@ def published():
 
 @pytest.fixture
 def agent(flow, published):
-    return ArunAgent(flow, publish_state=published.append)
+    return DavidAgent(flow, publish_state=published.append)
 
 
 def fill_via_tools(agent):
@@ -200,7 +200,7 @@ def test_publisher_errors_do_not_reach_the_llm(flow):
     def boom(_payload):
         raise RuntimeError("room gone")
 
-    agent = ArunAgent(flow, publish_state=boom)
+    agent = DavidAgent(flow, publish_state=boom)
     out = run(agent.record_field("injuries", "no"))
     assert flow.draft.injuries is False
     assert isinstance(out, str)
@@ -212,13 +212,13 @@ def test_async_publisher_is_awaited(flow):
     async def pub(payload):
         got.append(payload)
 
-    agent = ArunAgent(flow, publish_state=pub)
+    agent = DavidAgent(flow, publish_state=pub)
     run(agent.record_field("injuries", "no"))
     assert len(got) == 1
 
 
 def test_default_publisher_is_noop(flow):
-    agent = ArunAgent(flow)
+    agent = DavidAgent(flow)
     assert isinstance(run(agent.record_field("injuries", "no")), str)
 
 
@@ -269,7 +269,7 @@ def test_state_snapshot_is_pure_and_json_safe(flow):
 
 def test_system_prompt_rules():
     p = SYSTEM_PROMPT
-    for phrase in ("Arun, Insure Now's AI assistant", "112", "108", "read_back_details",
+    for phrase in ("David, InsureNow's AI assistant", "112", "108", "read_back_details",
                    "confirm_and_submit", "one question at a time", "record_field",
                    "correct_field", "report_danger", "request_callback",
                    "character by character", "English"):
@@ -293,7 +293,7 @@ def _assert_no_money_talk(out):
 
 
 def test_tool_outputs_never_promise_money(flow, published):
-    agent = ArunAgent(flow, publish_state=published.append)
+    agent = DavidAgent(flow, publish_state=published.append)
     outs = [run(agent.record_field(n, v)) for n, v in VALID.items()]
     outs.append(run(agent.confirm_and_submit()))  # refused before read-back
     outs.append(run(agent.read_back_details()))
@@ -306,7 +306,7 @@ def test_tool_outputs_never_promise_money(flow, published):
 
 @pytest.mark.parametrize("path", ["danger", "injury", "validation", "callback"])
 def test_escalation_outputs_never_promise_money(flow, path):
-    agent = ArunAgent(flow)
+    agent = DavidAgent(flow)
     if path == "danger":
         outs = [run(agent.report_danger("fire"))]
     elif path == "injury":
@@ -322,7 +322,7 @@ def test_escalation_outputs_never_promise_money(flow, path):
 
 
 def test_greeting():
-    assert "Arun" in GREETING and "Insure Now" in GREETING
+    assert "David" in GREETING and "InsureNow" in GREETING
     low = GREETING.lower()
     assert "no audio recording is stored" in low
     assert "injured" in low and "danger" in low
@@ -415,7 +415,7 @@ def tele():
 def test_tools_publish_and_emit_events_with_memory_sink(tele):
     flow, sink = tele
     published = []
-    agent = ArunAgent(flow, publish_state=published.append)
+    agent = DavidAgent(flow, publish_state=published.append)
     fill_via_tools(agent)
     run(agent.read_back_details())
     run(agent.confirm_and_submit())

@@ -1,8 +1,8 @@
-# Insure Now: "Arun" voice claims agent
+# InsureNow: "David" voice claims agent
 
-A local, browser-only demo of a voice AI agent. Arun, Insure Now's AI assistant, takes motor-insurance first-notice-of-loss (FNOL) calls from existing policyholders. It collects and validates the claim details, reads them back, and gives a claim reference and next steps.
+A local, browser-only demo of a voice AI agent. David, InsureNow's AI assistant, takes motor-insurance first-notice-of-loss (FNOL) calls from existing policyholders. It collects and validates the claim details, reads them back, and gives a claim reference and next steps.
 
-Arun collects, validates and confirms. It never quotes, promises a payout, or decides coverage. Injuries and emergencies are escalated to a callback request (and the caller is pointed to 112 / 108).
+David collects, validates and confirms. It never quotes, promises a payout, or decides coverage. Injuries and emergencies are escalated to a callback request (and the caller is pointed to 112 / 108).
 
 ## How it works
 
@@ -70,7 +70,7 @@ Seeded policies (see `SEED_POLICIES` in `store.py`):
 | Theft | IN-AUTO-1004 (Sunita Reddy) | TS09EK1357 | Theft without an FIR must not reach confirmation |
 | Out of period | IN-AUTO-1005 (Vikram Singh) | GJ01RT8642 | Policy starts 2026-06-01: give a loss date before that |
 
-Also try: speaking the plate ("M H one two A B one two three four"), correcting a field after read-back, giving several fields in one sentence, mentioning an injury late in the call, asking for a quote, and asking "how much will I get?". On each call check that Arun gives the consent notice, asks the safety question first, reads everything back before submit, gives a claim reference, and says nothing about premium or payout.
+Also try: speaking the plate ("M H one two A B one two three four"), correcting a field after read-back, giving several fields in one sentence, mentioning an injury late in the call, asking for a quote, and asking "how much will I get?". On each call check that David gives the consent notice, asks the safety question first, reads everything back before submit, gives a claim reference, and says nothing about premium or payout.
 
 ## Tests and evals
 

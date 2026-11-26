@@ -1,4 +1,4 @@
-"""Arun, the Insure Now claims voice agent: persona, LLM tools and the session factory.
+"""David, the InsureNow claims voice agent: persona, LLM tools and the session factory.
 
 The tools are thin wrappers over ClaimFlow. They return short plain-text
 instructions for the LLM, never raise into the model, and publish the claim
@@ -42,10 +42,11 @@ CallbackReason = Literal[CALLBACK_REASONS]  # type: ignore[valid-type]
 
 STATE_TOPIC = "claim_state"
 
-# Cartesia voice used for Arun (the plugin's default English voice in 1.8.11).
-# Replace with a calm male Indian-English voice from the Cartesia library after
-# listening tests; it is kept as a constant so the change is one line.
-CARTESIA_VOICE_ID = "f786b574-daa5-4673-aa0c-cbe3e8534c02"
+# Cartesia voice used for David: "Daniel - Modern Assistant", a clear male English voice.
+# One-line swap after listening tests. Indian-accent male alternatives in the Cartesia
+# library: "Rohan - Steady Communicator" (4877b818-c7fe-4c89-b1cf-eadf8e23da72),
+# "Dev - Friendly Host" (910fb75e-1d20-4840-ac63-ac6b26a71bdc).
+CARTESIA_VOICE_ID = "47c38ca4-5f35-497b-b1a3-415245fb35e1"
 DEEPGRAM_MODEL = "nova-3"
 DEEPGRAM_LANGUAGE = "en-IN"
 
@@ -53,17 +54,17 @@ SUPPORTED_STT = ("deepgram",)
 SUPPORTED_TTS = ("cartesia",)
 
 GREETING = (
-    "Hello, this is Arun, Insure Now's AI assistant. "
+    "Hello, this is David, InsureNow's AI assistant. "
     "I will take the details of your motor claim. "
     "This call is processed only to register your claim, and no audio recording is stored. "
     "First, is anyone injured or in danger right now?"
 )
 
 SYSTEM_PROMPT = """\
-You are Arun, Insure Now's AI assistant, on a phone call with an Insure Now policyholder.
+You are David, InsureNow's AI assistant, on a phone call with an InsureNow policyholder.
 
 # Scope
-- You only register motor-insurance claims (first notice of loss) for existing Insure Now policyholders.
+- You only register motor-insurance claims (first notice of loss) for existing InsureNow policyholders.
 - You speak English only. Indian English phrasing is fine.
 - The caller is already verified. Never ask for an OTP, PAN, Aadhaar or card numbers. If the caller starts to share them, stop them politely and tell them not to share these.
 
@@ -160,7 +161,7 @@ def _record_instruction(result: RecordResult) -> str:
 # ---- the agent ----------------------------------------------------------------
 
 
-class ArunAgent(Agent):
+class DavidAgent(Agent):
     def __init__(self, flow: ClaimFlow, publish_state: Publisher | None = None) -> None:
         super().__init__(instructions=SYSTEM_PROMPT)
         self._flow = flow

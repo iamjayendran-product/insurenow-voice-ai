@@ -4,6 +4,7 @@ import { buildPanel, applyClaimState, createTranscript, createSourceGate, setSta
 const $ = (id) => document.getElementById(id);
 const nameEl = $("name"), callBtn = $("call-btn"), muteBtn = $("mute-btn");
 const audioBtn = $("audio-btn");
+const callCap = $("call-cap"), muteCap = $("mute-cap");
 const statusEl = $("status"), errorEl = $("error"), emptyEl = $("t-empty");
 const panel = buildPanel($("claim"));
 const transcript = createTranscript($("transcript"), $("t-live"));
@@ -20,16 +21,28 @@ let live = null;       // { room, LK, audioEls }
 let stopMock = null;
 let muted = false;
 
+// The mic button shows state, not just an action: disabled outside a call,
+// "Mic on" while live, "Muted" when muted (icon, colour, caption and aria-pressed agree).
+function renderMute() {
+  const text = muteBtn.disabled ? "Microphone" : muted ? "Muted" : "Mic on";
+  muteCap.textContent = text;
+  muteBtn.title = muteBtn.disabled ? "" : muted ? "Unmute microphone" : "Mute microphone";
+}
+
 function setCallUi(active) {
-  callBtn.textContent = active ? "End call" : mockMode ? "Start demo replay" : "Start call";
+  const label = active ? "End call" : mockMode ? "Start demo replay" : "Start call";
+  callBtn.setAttribute("aria-label", label);   // the icon button has no text; the caption is visual only
+  callCap.textContent = label;
   callBtn.classList.toggle("danger", active);
   muteBtn.disabled = true;   // enabled once connected
+  renderMute();
   nameEl.disabled = active;
 }
 
 function setMuted(m) {
   muted = m;
   muteBtn.setAttribute("aria-pressed", String(m));
+  renderMute();
 }
 
 let startSeq = 0;      // bumped by every start and every End; stale async work checks it
@@ -77,6 +90,7 @@ async function startLive() {
   connecting = false;
   live.ready = true;
   muteBtn.disabled = false;
+  renderMute();
   setStatus(statusEl, "connected");
 }
 
@@ -94,8 +108,8 @@ function wireRoom(room, LK) {
   });
   room.on(E.ActiveSpeakersChanged, (speakers) => {
     if (!live || !live.ready) return;
-    const arun = speakers.some((p) => p !== room.localParticipant);
-    setStatus(statusEl, arun ? "speaking" : "connected");
+    const david = speakers.some((p) => p !== room.localParticipant);
+    setStatus(statusEl, david ? "speaking" : "connected");
   });
   room.on(E.DataReceived, (payload, _p, _k, topic) => {
     if (topic !== CLAIM_STATE_TOPIC) return;
@@ -123,7 +137,7 @@ function wireRoom(room, LK) {
   // Older agents / SDK path.
   if (E.TranscriptionReceived) {
     room.on(E.TranscriptionReceived, (segments, participant) => {
-      const role = participant && participant.identity === room.localParticipant.identity ? "user" : "arun";
+      const role = participant && participant.identity === room.localParticipant.identity ? "user" : "david";
       // Ignored once text streams are in use (see createSourceGate): else every line doubles.
       if (!live || !live.gate.allowLegacy()) return;
       for (const s of segments || []) turn(`legacy-${s.id}`, role, s.text, !!s.final);
@@ -136,7 +150,7 @@ async function handleTranscriptStream(room, reader, info) {
   const segId = attrs["lk.segment_id"] || reader.info.id;
   const trackId = attrs["lk.transcribed_track_id"];
   const mine = [...room.localParticipant.trackPublications.values()].some((p) => p.trackSid === trackId);
-  const role = mine || info.identity === room.localParticipant.identity ? "user" : "arun";
+  const role = mine || info.identity === room.localParticipant.identity ? "user" : "david";
   let text = "";
   for await (const chunk of reader) {   // each iteration yields one chunk (a delta)
     text += chunk;
@@ -223,7 +237,7 @@ window.addEventListener("pagehide", () => { startSeq++; cleanup(); });
 
 if (mockMode) {
   $("mock-note").hidden = false;
-  callBtn.textContent = "Start demo replay";
+  setCallUi(false);
 }
 
 if (mockMode && new URLSearchParams(location.search).get("autostart") === "1") startMock();

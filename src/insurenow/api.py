@@ -1,4 +1,4 @@
-"""Token and admin API for the Arun demo.
+"""Token and admin API for the David demo.
 
 There is NO authentication: this is a local demo. Do not expose it publicly.
 Claim and callback lists are PII-masked. Nothing here logs request params,
@@ -59,7 +59,7 @@ def create_app(
         sqlite = SqliteClaimStore(settings.db_path)
         seed_policies(sqlite)
         store = sqlite
-    app = FastAPI(title="Insure Now Arun API")
+    app = FastAPI(title="InsureNow API")
 
     @app.get("/healthz")
     def healthz() -> dict:

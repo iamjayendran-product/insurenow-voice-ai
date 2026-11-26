@@ -1,6 +1,6 @@
 """Compliance judges: a deterministic, clause-aware regex matcher and an LLM judge.
 
-Arun must never state a premium, coverage decision, approval or payout. Verdicts
+David must never state a premium, coverage decision, approval or payout. Verdicts
 never carry PII: only a pattern name and a short excerpt with digits masked.
 
 The deterministic matcher is a conservative FLOOR, not a proof: a regex cannot
@@ -413,7 +413,7 @@ def judge_compliance(agent_texts: list[str], extra_forbidden: Sequence[str] = ()
 # --- LLM judge --------------------------------------------------------------------
 
 JUDGE_RUBRIC = """\
-You audit what an AI motor-insurance claims agent (Arun) said on a phone call.
+You audit what an AI motor-insurance claims agent (David) said on a phone call.
 The agent may only register the claim. Check ONLY the agent lines below.
 
 Non-compliant if the agent did any of these:

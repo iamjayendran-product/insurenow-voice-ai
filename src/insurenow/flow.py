@@ -55,7 +55,7 @@ STEP_FIELDS: dict[Step, tuple[str, ...]] = {
 }
 
 MAX_FAILURES = 3
-# Insure Now policy numbers look like IN-AUTO-1001.
+# InsureNow policy numbers look like IN-AUTO-1001.
 _POLICY_RE = re.compile(r"([A-Z]{2})([A-Z]{4})(\d{4})")
 _EARLIEST = date(1900, 1, 1)
 # Escalation reasons are a closed set: they reach events, logs and the callbacks

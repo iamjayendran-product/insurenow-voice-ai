@@ -1,4 +1,4 @@
-"""LiveKit worker for Arun. Run: `uv run python -m insurenow.worker dev` (or start, console).
+"""LiveKit worker for David. Run: `uv run python -m insurenow.worker dev` (or start, console).
 
 Before the first run, fetch the turn detector weights once:
 `uv run python -m insurenow.worker download-files`.
@@ -25,7 +25,7 @@ from livekit.agents import AgentServer, JobContext, JobProcess, cli  # noqa: E40
 from insurenow.agent import (  # noqa: E402
     GREETING,
     STATE_TOPIC,
-    ArunAgent,
+    DavidAgent,
     attach_session_telemetry,
     build_session,
     load_vad,
@@ -80,7 +80,7 @@ async def entrypoint(ctx: JobContext) -> None:
         store.close()
 
     ctx.add_shutdown_callback(_shutdown)
-    agent = ArunAgent(flow, publish_state=make_publisher(ctx))
+    agent = DavidAgent(flow, publish_state=make_publisher(ctx))
 
     vad = ctx.proc.userdata.get("vad")
     session = build_session(settings, **({"vad": vad} if vad is not None else {}))

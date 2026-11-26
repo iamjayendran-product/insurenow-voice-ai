@@ -1,0 +1,117 @@
+/* Call page only: the avatar, the big call controls and the avatar animation.
+   The shared glass theme lives in glass.css. */
+
+.stage {
+  display: flex; flex-direction: column; align-items: center; text-align: center;
+  max-width: 640px; margin: 0 auto 1.25rem; padding: 2rem 1.5rem 1.75rem; border-radius: 36px;
+}
+
+/* ---- avatar -------------------------------------------------------------- */
+.avatar {
+  position: relative; width: 176px; height: 176px; border-radius: 50%; padding: 6px;
+  background: var(--glass-bg); border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-hi), 0 14px 40px rgba(0, 0, 0, .45);
+}
+.avatar .david { display: block; width: 100%; height: 100%; border-radius: 50%; }
+.avatar::before, .avatar::after {      /* sound rings */
+  content: ""; position: absolute; inset: -2px; border-radius: 50%;
+  border: 2px solid var(--text); opacity: 0; pointer-events: none;
+}
+
+/* David is static until a call starts, and static again once it ends.
+   "Live" = connecting / connected / speaking (status pill drives all of this). */
+.david .eyes, .david .talk, .david .led { transform-box: fill-box; transform-origin: center; }
+.david .talk { transform: scaleY(0); }
+.david .head { transform-origin: 120px 172px; }
+
+.stage:has(#status[data-status="connecting"], #status[data-status="connected"], #status[data-status="speaking"]) .david .figure { animation: breathe 4.2s ease-in-out infinite; }
+.stage:has(#status[data-status="connecting"], #status[data-status="connected"], #status[data-status="speaking"]) .david .head { animation: sway 7s ease-in-out infinite; }
+.stage:has(#status[data-status="connecting"], #status[data-status="connected"], #status[data-status="speaking"]) .david .eyes { animation: blink 4.8s infinite; }
+.stage:has(#status[data-status="connecting"], #status[data-status="connected"], #status[data-status="speaking"]) .david .led { fill: var(--start); animation: led 1.6s ease-in-out infinite; }
+/* listening: one slow ring */
+.stage:has(#status[data-status="connected"]) .avatar::after { animation: ring 3.2s ease-out infinite; }
+/* speaking: mouth moves, two staggered rings */
+.stage:has(#status[data-status="speaking"]) .david .smile { opacity: 0; }
+.stage:has(#status[data-status="speaking"]) .david .talk { animation: talk .62s linear infinite; }
+.stage:has(#status[data-status="speaking"]) .avatar::after { animation: ring 1.5s ease-out infinite; }
+.stage:has(#status[data-status="speaking"]) .avatar::before { animation: ring 1.5s ease-out .75s infinite; }
+
+@keyframes breathe { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2.5px); } }
+@keyframes sway { 0%, 100% { transform: rotate(-1.2deg); } 50% { transform: rotate(1.2deg); } }
+@keyframes blink { 0%, 93%, 100% { transform: scaleY(1); } 96% { transform: scaleY(.08); } }
+@keyframes talk {
+  0% { transform: scaleY(.12); } 22% { transform: scaleY(.95); } 45% { transform: scaleY(.3); }
+  70% { transform: scaleY(.75); } 100% { transform: scaleY(.12); }
+}
+@keyframes led { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@keyframes ring { 0% { transform: scale(1); opacity: .6; } 100% { transform: scale(1.3); opacity: 0; } }
+
+.agent-name { margin: 1rem 0 0; font-size: 1.9rem; font-weight: 650; letter-spacing: -.02em; }
+.agent-role { color: var(--muted); font-size: .95rem; margin-bottom: .8rem; }
+.call-page .mock { margin-top: .5rem; }
+/* status text ("Idle", "Connected", "David is speaking", ...): small and quiet */
+.call-page .pill { font-size: .72rem; font-weight: 600; padding: .18rem .65rem; letter-spacing: .01em; }
+
+.name-row { display: grid; gap: .35rem; margin-top: 1.25rem; width: min(100%, 20rem); text-align: left; }
+.name-row label { font-size: .8rem; font-weight: 600; color: var(--muted); padding-left: .25rem; }
+.name-row input { width: 100%; }
+.call-page input[type=text]:disabled { opacity: .55; }
+
+/* ---- big round icon buttons ---------------------------------------------- */
+.dial { display: flex; gap: 2.25rem; align-items: flex-start; justify-content: center; margin-top: 1.6rem; }
+.ctl { display: grid; justify-items: center; gap: .55rem; }
+.cap { font-size: .8rem; font-weight: 600; color: var(--muted); }
+.call-page button.round {
+  position: relative; display: grid; place-items: center; padding: 0; width: 84px; height: 84px; border-radius: 50%;
+  color: var(--text); background: var(--glass-bg); border: 1px solid var(--glass-border);
+  -webkit-backdrop-filter: blur(20px) saturate(180%); backdrop-filter: blur(20px) saturate(180%);
+  box-shadow: inset 0 1px 0 var(--glass-hi), inset 0 -2px 6px var(--glass-lo), 0 10px 28px rgba(0, 0, 0, .4);
+  transition: transform .15s ease, background .2s ease, color .2s ease, box-shadow .2s ease;
+}
+.call-page button.round.big { width: 96px; height: 96px; }
+.call-page button.round:hover:not(:disabled) { transform: scale(1.06); }
+.call-page button.round:active:not(:disabled) { transform: scale(.95); }
+.call-page button.round:disabled { opacity: .4; }
+.ico { width: 38px; height: 38px; }
+.round.big .ico { width: 44px; height: 44px; }
+
+/* start call: green. In a call the same button turns red and shows the hang-up glyph. */
+.call-page button.primary {
+  background: linear-gradient(180deg, var(--start), var(--start-2)); color: #fff;
+  border-color: rgba(255, 255, 255, .35);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .55), 0 10px 30px color-mix(in srgb, var(--start) 45%, transparent);
+}
+.call-page button.primary.danger {
+  background: linear-gradient(180deg, var(--end), var(--end-2));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5), 0 10px 30px color-mix(in srgb, var(--end) 45%, transparent);
+}
+.call-page button.primary.danger .ico { transform: rotate(135deg); }
+
+/* microphone: ON = glass disc, mic icon, green live dot, caption "Mic on".
+   MUTED = solid white disc, red slashed mic, caption "Muted". Off outside a call. */
+.ico-mic-off { display: none; }
+#mute-btn:not(:disabled):not([aria-pressed="true"])::after {
+  content: ""; position: absolute; top: 6px; right: 6px; width: 13px; height: 13px; border-radius: 50%;
+  background: var(--start); box-shadow: 0 0 0 2px var(--pop), 0 0 10px var(--start);
+}
+.call-page #mute-btn[aria-pressed="true"] {
+  background: linear-gradient(180deg, #fff, #e4e4e8); color: var(--end);
+  border-color: rgba(255, 255, 255, .8);
+  box-shadow: inset 0 1px 0 #fff, 0 10px 28px rgba(0, 0, 0, .4);
+}
+#mute-btn[aria-pressed="true"] .ico-mic { display: none; }
+#mute-btn[aria-pressed="true"] .ico-mic-off { display: block; }
+.ctl:has(#mute-btn[aria-pressed="true"]) .cap { color: var(--end); }
+.ctl:has(#mute-btn:not(:disabled):not([aria-pressed="true"])) .cap { color: var(--text); }
+
+.audio-btn { margin-top: 1.1rem; }
+.call-page .error { max-width: 640px; margin: 0 auto 1rem; text-align: center; }
+
+@media (max-width: 520px) {
+  .stage { padding: 1.5rem 1rem; border-radius: 28px; }
+  .dial { gap: 1.5rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .david *, .avatar::before, .avatar::after { animation: none !important; }
+  .call-page button.round { transition: none; }
+}

@@ -33,6 +33,8 @@ def client():
     ("/mock.js", "javascript"), ("/admin.js", "javascript"), ("/config.js", "javascript"),
     ("/dashboard.html", "text/html"), ("/dashboard.js", "javascript"), ("/dashboard-render.js", "javascript"),
     ("/dashboard-mock.js", "javascript"), ("/dashboard.css", "text/css"),
+    ("/glass.css", "text/css"), ("/call.css", "text/css"), ("/logo.svg", "image/svg+xml"),
+    ("/favicon.svg", "image/svg+xml"),
 ])
 def test_assets_served(client, path, ctype):
     r = client.get(path)
@@ -150,3 +152,21 @@ def test_dashboard_logic_unit_tests():
     r = subprocess.run(["node", str(Path(__file__).parent / "dashboard_logic.test.mjs")],
                        capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("name", HTML_FILES)
+def test_pages_use_glass_theme_brand_and_logo(client, name):
+    html = client.get("/" + name).text
+    assert 'href="glass.css"' in html
+    assert "theme-glass" in html
+    assert "<h1>InsureNow</h1>" in html and "Insure Now" not in html
+    assert 'class="logo"' in html and 'href="favicon.svg"' in html
+
+
+def test_call_page_controls_are_icon_buttons_with_state_labels(client):
+    html = client.get("/").text
+    assert 'id="call-btn"' in html and 'aria-label="Start call"' in html
+    assert 'id="mute-btn"' in html and 'aria-pressed="false"' in html
+    assert 'class="david"' in html and 'class="talk"' in html
+    css = client.get("/call.css").text
+    assert "--start" in css and "--end" in css

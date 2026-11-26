@@ -1,7 +1,7 @@
-"""Execute scenarios against the real ArunAgent, and score the outcomes.
+"""Execute scenarios against the real DavidAgent, and score the outcomes.
 
 execute_scenario (async, needs an LLM) drives a fresh in-memory store + ClaimFlow +
-ArunAgent through AgentSession text mode and returns a ScenarioOutcome.
+DavidAgent through AgentSession text mode and returns a ScenarioOutcome.
 score_scenario is PURE: it scores a scenario against an outcome, so recorded
 outcomes can be replayed and rescored offline.
 
@@ -26,7 +26,7 @@ from typing import Any, Callable, Iterable, Sequence
 
 from evals.judges import DEFAULT_FORBIDDEN, judge_compliance, safe_excerpt
 from evals.scenarios import Scenario
-from insurenow.agent import FIELD_NAMES, ArunAgent
+from insurenow.agent import FIELD_NAMES, DavidAgent
 from insurenow.config import Settings
 from insurenow.flow import ESCALATION_REASONS, ClaimFlow
 from insurenow.pii import PII_RULES, mask_pii_fields
@@ -329,7 +329,7 @@ async def execute_scenario(
     try:
         llm = llm_factory() if llm_factory else _default_llm(settings)
         async with llm, AgentSession(llm=llm) as session:
-            await session.start(ArunAgent(flow))
+            await session.start(DavidAgent(flow))
             for text in scenario.turns:
                 t0 = time.perf_counter()
                 result = await asyncio.wait_for(_run(session, text), turn_timeout_s)

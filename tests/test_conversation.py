@@ -2,7 +2,7 @@
 
 Every test needs ANTHROPIC_API_KEY and is skipped without it. Each golden scenario
 (evals/scenarios.py) is executed and scored by the eval runner (evals/runner.py):
-the real ArunAgent, an in-memory SqliteClaimStore with the seed policies and a
+the real DavidAgent, an in-memory SqliteClaimStore with the seed policies and a
 fixed today. They are non-deterministic by nature: the checks target tools and
 stored state, not exact wording. The release gate is `python -m evals.run_evals`.
 """

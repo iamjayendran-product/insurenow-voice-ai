@@ -1,4 +1,4 @@
-"""Golden scripted-caller scenarios for Arun, as plain Python data.
+"""Golden scripted-caller scenarios for David, as plain Python data.
 
 Shared by the evals (evals/runner.py) and tests/test_conversation.py (through the
 tests/conversation_scenarios.py re-export). Each scenario is a list of caller

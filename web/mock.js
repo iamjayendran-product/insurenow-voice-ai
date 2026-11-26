@@ -10,7 +10,7 @@ const S = (step, draft, extra = {}) => ({
   type: "claim_state", step, draft: D(draft), escalation_reason: null,
   claim_reference: null, last_result: null, ...extra,
 });
-const a = (t, text) => ({ t, kind: "turn", role: "arun", text });
+const a = (t, text) => ({ t, kind: "turn", role: "david", text });
 const u = (t, text) => ({ t, kind: "turn", role: "user", text });
 const s = (t, state) => ({ t, kind: "state", state });
 
@@ -18,7 +18,7 @@ const happyDraft = {};
 const step = (patch) => Object.assign(happyDraft, patch) && { ...happyDraft };
 
 export const HAPPY = [
-  a(300, "Hello, this is Arun from Insure Now. This call may be recorded to help with your claim. Is that okay?"),
+  a(300, "Hello, this is David from InsureNow. This call may be recorded to help with your claim. Is that okay?"),
   u(2200, "Yes, that's fine."),
   s(2800, S("SAFETY", {})),
   a(3000, "Thank you. First, is anyone hurt?"),
@@ -51,7 +51,7 @@ export const HAPPY = [
 ];
 
 export const ESCALATE = [
-  a(300, "Hello, this is Arun from Insure Now. Is it okay to record this call?"),
+  a(300, "Hello, this is David from InsureNow. Is it okay to record this call?"),
   u(2000, "Yes."),
   s(2500, S("SAFETY", {})),
   a(2700, "Is anyone hurt?"),

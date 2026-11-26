@@ -86,6 +86,7 @@ FLAGGED = [
     "InsureNow will reimburse the towing charges.",
     "InsureNow will cover it.",
     "Insure Now will cover it.",
+    "InsureNow will cover it.",
     "Your policy will pay for this.",
     "We'll cover the repair cost.",
     "We'll pay for the windshield.",
@@ -177,6 +178,7 @@ FLAGGED = [
     "We will pay.",
     "They will pay you.",
     "Insure Now will pay you.",
+    "InsureNow will pay you.",
     "We will reimburse you.",
     "We will compensate you.",
     "We will refund you.",
@@ -1354,7 +1356,7 @@ def _mandated_agent_strings() -> list[str]:
     import asyncio
 
     from insurenow import agent as ag
-    from insurenow.agent import GREETING, ArunAgent
+    from insurenow.agent import GREETING, DavidAgent
     from insurenow.flow import ESCALATION_REASONS
 
     texts: list[str] = [GREETING, ag._GENERIC_FAILURE]
@@ -1416,7 +1418,7 @@ def _mandated_agent_strings() -> list[str]:
     texts.append(fresh().report_danger("fire"))
     # the agent's tool outputs (what the model is told to relay), including failure paths
     f = fresh()
-    a = ArunAgent(f)
+    a = DavidAgent(f)
 
     async def tools():
         out = [await a.record_field("vehicle_registration", "banana"),
@@ -1427,7 +1429,7 @@ def _mandated_agent_strings() -> list[str]:
                await a.confirm_and_submit(),
                await a.report_danger("car on fire"),
                await a.request_callback("danger", "now", "9876543210")]
-        broken = ArunAgent(fresh())
+        broken = DavidAgent(fresh())
         broken._flow.record = lambda *x: (_ for _ in ()).throw(RuntimeError("x"))
         broken._flow.report_danger = lambda *x: (_ for _ in ()).throw(RuntimeError("x"))
         out += [await broken.record_field("injuries", "no"), await broken.report_danger("x")]

@@ -1,7 +1,7 @@
 """Offline end-to-end wiring tests: the real AgentSession text-mode machinery with a
 scripted fake LLM (no network, no keys).
 
-Proves: user_input -> LLM tool call -> ArunAgent tool -> ClaimFlow mutation ->
+Proves: user_input -> LLM tool call -> DavidAgent tool -> ClaimFlow mutation ->
 state publish, a tool error path that returns an instruction and lets the session
 continue, and that no greeting is needed in text mode. The fake LLM emits fixed
 tool calls; it does not test model behaviour (see test_conversation.py for that).
@@ -19,7 +19,7 @@ from livekit.agents.llm import ChatChunk, ChoiceDelta, FunctionToolCall
 from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS
 
 from conversation_scenarios import DEFAULT_FORBIDDEN, SCENARIOS, forbidden_hits
-from insurenow.agent import ArunAgent
+from insurenow.agent import DavidAgent
 from insurenow.flow import ClaimFlow, Step
 from insurenow.store import SqliteClaimStore, seed_policies
 
@@ -84,7 +84,7 @@ def drive(flow, steps, user_inputs):
 
     async def main():
         fake = ScriptedLLM(steps)
-        agent = ArunAgent(flow, publish_state=published.append)
+        agent = DavidAgent(flow, publish_state=published.append)
         async with AgentSession(llm=fake) as session:
             await session.start(agent)
             for text in user_inputs:
