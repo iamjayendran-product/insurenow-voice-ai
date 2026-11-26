@@ -21,6 +21,10 @@
     </nav>
   </header>
   <main id="main" class="dash">
+    <nav class="tabs" aria-label="Dashboard views">
+      <a id="tab-overview" href="#/overview" aria-current="page">Overview</a>
+      <a id="tab-calls" href="#/calls">Calls <span id="calls-count" class="count"></span></a>
+    </nav>
     <div class="toolbar" role="group" aria-label="Dashboard controls">
       <label for="range">Time range</label>
       <select id="range">
@@ -34,6 +38,7 @@
       <span id="mock-note" class="mock" hidden>Mock mode: synthetic data, no server calls</span>
     </div>
 
+    <div id="view-overview">
     <section id="status-region" class="status-region" aria-labelledby="status-h" aria-live="polite">
       <h2 id="status-h" class="sr-only">Overall status</h2>
       <div id="overall"></div>
@@ -86,7 +91,25 @@
     <section class="panel" aria-labelledby="calls-h">
       <h2 id="calls-h">Recent calls</h2>
       <div id="calls"></div>
+      <p class="note"><a class="detail-link" href="#/calls">See every call and its details →</a></p>
     </section>
+    </div>
+
+    <div id="view-calls" hidden>
+      <div id="calls-layout" class="calls-layout">
+        <section class="panel calls-list-panel" aria-labelledby="cl-h">
+          <h2 id="cl-h">Calls</h2>
+          <div id="call-filters" class="chips" role="group" aria-label="Filter calls by outcome"></div>
+          <label class="sr-only" for="call-search">Search by call ID</label>
+          <input id="call-search" type="search" placeholder="Search call ID" autocomplete="off" maxlength="40">
+          <ul id="call-list" class="call-list" aria-label="Calls, newest first"></ul>
+        </section>
+        <section class="panel call-detail-panel" aria-labelledby="cd-hint">
+          <p id="cd-hint" class="sr-only">Call details</p>
+          <div id="call-detail"><p class="empty">Select a call to see its journey, fields, response times and events.</p></div>
+        </section>
+      </div>
+    </div>
   </main>
   <script type="module" src="dashboard.js"></script>
 </body>

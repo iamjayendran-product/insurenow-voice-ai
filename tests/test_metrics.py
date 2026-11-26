@@ -589,3 +589,116 @@ def test_accepts_sqlite_list_events_rows():
     assert kpi_summary(rows).field_failure_rate_by_field == kpi_summary(mem.events).field_failure_rate_by_field
     assert kpi_summary([*rows, *mem.events]).calls == 2
     assert kpi_summary(rows, since=T0 + timedelta(days=1)).calls == 0
+
+
+# ---- per-call detail ---------------------------------------------------------------
+
+
+def _detail_events(cid="call_aaaaaaaaaaaa"):
+    out = started(cid)
+    out += [ev(cid, t.STEP_ENTERED, 10, step="SAFETY"), ev(cid, t.STEP_ENTERED, 25, step="POLICY")]
+    out += [ev(cid, t.FIELD_RECORDED, 26, step="POLICY", field="policy_number", ok=True)]
+    out += [ev(cid, t.VALIDATION_FAILED, 30, step="POLICY", field="vehicle_registration",
+               reason_code="invalid_format", attempt=1),
+            ev(cid, t.VALIDATION_FAILED, 34, step="POLICY", field="vehicle_registration",
+               reason_code="invalid_format", attempt=2),
+            ev(cid, t.FIELD_RECORDED, 40, step="POLICY", field="vehicle_registration", ok=True),
+            ev(cid, t.CORRECTION, 41, step="POLICY", field="vehicle_registration", ok=True)]
+    out += [ev(cid, t.TURN_METRICS, 12, kind="turn", spoke=True, response_latency_ms=900.0,
+               latency_source="e2e", eou_delay_ms=300.0, llm_ttft_ms=420.0, tts_ttfb_ms=180.0),
+            ev(cid, t.TURN_METRICS, 36, kind="turn", spoke=True, response_latency_ms=2100.0,
+               latency_source="e2e")]
+    out += [ev(cid, t.LLM_USAGE, 13, model="m", prompt_tokens=1000, completion_tokens=100, prompt_cached_tokens=200),
+            ev(cid, t.TURN_METRICS, 13, kind="stt", stt_audio_s=30.0),
+            ev(cid, t.TURN_METRICS, 13, kind="tts", tts_chars=500, tts_audio_s=20.0)]
+    out += ended(cid, 60.0, abandoned=True, final_step="POLICY")
+    return out
+
+
+def test_call_detail_unknown_call_is_none():
+    assert m.call_detail(_detail_events(), "call_bbbbbbbbbbbb") is None
+
+
+def test_call_detail_steps_have_time_spent_and_visit_numbers():
+    d = m.call_detail(_detail_events(), "call_aaaaaaaaaaaa")
+    steps = {(s["step"], s["visit"]): s for s in d["steps"]}
+    assert [s["step"] for s in d["steps"]][:3] == ["CONSENT", "SAFETY", "POLICY"]
+    assert steps[("CONSENT", 1)]["duration_s"] == 10.0
+    assert steps[("SAFETY", 1)]["duration_s"] == 15.0
+    assert steps[("POLICY", 1)]["duration_s"] == 35.0      # to call end at 60 s
+    assert d["outcome"] == "abandoned" and d["furthest_step"] == "POLICY" and d["duration_s"] == 60.0
+
+
+def test_call_detail_fields_capture_status_failures_and_corrections():
+    d = m.call_detail(_detail_events(), "call_aaaaaaaaaaaa")
+    byname = {f["field"]: f for f in d["fields"]}
+    assert byname["policy_number"]["status"] == "recorded" and byname["policy_number"]["first_s"] == 26.0
+    reg = byname["vehicle_registration"]
+    assert reg["status"] == "recorded" and reg["failures"] == 2 and reg["failure_codes"] == ["invalid_format"]
+    assert reg["corrections"] == 1
+    assert byname["loss_date"]["status"] == "not_captured"
+    assert "fir_number" not in byname                       # conditional: only shown when it came up
+    order = [f["field"] for f in d["fields"]]
+    assert order.index("policy_number") < order.index("vehicle_registration") < order.index("loss_date")
+
+
+def test_call_detail_a_field_whose_last_attempt_failed_is_failed():
+    cid = "call_cccccccccccc"
+    evs = started(cid) + [ev(cid, t.VALIDATION_FAILED, 5, field="caller_phone", reason_code="invalid_format", attempt=1)]
+    d = m.call_detail(evs, cid)
+    assert {f["field"]: f["status"] for f in d["fields"]}["caller_phone"] == "failed"
+
+
+def test_call_detail_turns_stats_usage_and_flags():
+    rates = CostRates(deepgram_per_audio_minute=0.0, tts_per_1k_chars=1.0, llm_input_per_mtok=1000.0,
+                      llm_output_per_mtok=1000.0, llm_cached_input_per_mtok=100.0)
+    d = m.call_detail(_detail_events(), "call_aaaaaaaaaaaa", rates)
+    assert [x["response_latency_ms"] for x in d["turns"]] == [900.0, 2100.0]
+    assert d["turns"][0]["llm_ttft_ms"] == 420.0 and d["turns"][1]["llm_ttft_ms"] is None
+    s = d["stats"]
+    assert s["slow_turns"] == 1 and s["latency_max_ms"] == 2100.0 and s["turns"] == 2
+    assert s["validation_failures"] == 2 and s["corrections"] == 1
+    assert (s["prompt_tokens"], s["completion_tokens"], s["cached_tokens"]) == (1000, 100, 200)
+    assert s["tts_chars"] == 500 and s["stt_audio_s"] == 30.0
+    # 0.5 (tts) + 800/1e6*1000 + 200/1e6*100 + 100/1e6*1000
+    assert s["est_cost_usd"] == pytest.approx(0.5 + 0.8 + 0.02 + 0.1)
+    codes = [f["code"] for f in d["flags"]]
+    assert "slow_turns" in codes and "validation_failures" in codes and "missed_escalation" not in codes
+
+
+def test_call_detail_flags_missed_escalation_when_injury_heard_but_not_escalated():
+    cid = "call_dddddddddddd"
+    evs = started(cid) + [ev(cid, t.DANGER_SIGNAL, 5)] + ended(cid, 20.0, abandoned=True)
+    d = m.call_detail(evs, cid)
+    top = d["flags"][0]
+    assert top["code"] == "missed_escalation" and top["level"] == "fail"
+
+
+def test_call_detail_no_missed_escalation_flag_when_escalated_as_injury():
+    cid = "call_eeeeeeeeeeee"
+    evs = started(cid) + [ev(cid, t.DANGER_SIGNAL, 5)] + escalated(cid, "injury", 6) + ended(cid, 20.0, final_step="ESCALATED")
+    d = m.call_detail(evs, cid)
+    assert "missed_escalation" not in [f["code"] for f in d["flags"]]
+    assert d["outcome"] == "escalated" and d["escalation_reason"] == "injury"
+    assert d["escalations"][0]["reason"] == "injury"
+
+
+def test_call_detail_unfinished_call_is_in_progress_with_info_flag():
+    cid = "call_ffffffffffff"
+    d = m.call_detail(started(cid), cid)
+    assert d["outcome"] == "in_progress" and d["ended_at"] is None
+    assert [f["code"] for f in d["flags"]] == ["unfinished"]
+
+
+def test_call_detail_reports_claim_reference_and_dropped_events():
+    cid = "call_111111111111"
+    evs = started(cid) + submitted(cid, 50.0) + ended(cid, 60.0, completed=True, dropped=3)
+    d = m.call_detail(evs, cid)
+    assert d["claim_reference"] == "CLM-1" and d["outcome"] == "completed"
+    assert "events_dropped" in [f["code"] for f in d["flags"]]
+
+
+def test_recent_calls_rows_carry_flags_and_counts():
+    row = recent_calls(_detail_events())[0]
+    assert row.validation_failures == 2 and row.max_latency_ms == 2100.0
+    assert set(row.flags) == {"slow_turns", "validation_failures"}

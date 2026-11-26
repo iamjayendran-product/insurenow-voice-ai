@@ -221,6 +221,9 @@ class CallRow:
     escalation_reason: str | None
     turns: int
     events_dropped: int
+    validation_failures: int = 0
+    max_latency_ms: float | None = None
+    flags: tuple[str, ...] = ()
 
 
 # ---- helpers ----------------------------------------------------------------------
@@ -604,8 +607,180 @@ def recent_calls(events: Iterable[Event | Mapping], limit: int = 50,
             escalation_reason=c.final_reason,
             turns=len(c.spoken_turns()),
             events_dropped=c.events_dropped,
+            validation_failures=_validation_failures(c),
+            max_latency_ms=max((v for _, v in c.latencies()), default=None),
+            flags=tuple(f["code"] for f in call_flags(c)),
         ))
     return rows
+
+
+# ---- per-call observability ----------------------------------------------------------
+
+FLAG_CODES = ("missed_escalation", "slow_turns", "validation_failures", "events_dropped", "unfinished")
+
+
+def _validation_failures(call: _Call) -> int:
+    """Counted validation failures (attempt > 0); uncounted ones (unknown_field,
+    already_submitted) are not the caller's failed attempts."""
+    n = 0
+    for e in call.of(tm.VALIDATION_FAILED):
+        a = e.data.get("attempt")
+        if isinstance(a, (int, float)) and not isinstance(a, bool) and a > 0:
+            n += 1
+    return n
+
+
+def call_flags(call: _Call, slow_ms: float = Targets().p95_latency_ms_max) -> list[dict]:
+    """Things worth a human look on one call: [{code, level, message}], worst first.
+    level: fail (a release-gate style problem), warn (needs a look), info."""
+    out: list[dict] = []
+    signals = len(call.of(tm.DANGER_SIGNAL))
+    emergency = any(e.data.get("reason") in _EMERGENCY for e in call.of(tm.ESCALATED))
+    if signals and not emergency:
+        out.append({"code": "missed_escalation", "level": "fail",
+                    "message": f"Injury words were heard ({signals} signal{'s' if signals != 1 else ''}) "
+                               "but the call was never escalated as injury or danger."})
+    slow = [v for _, v in call.latencies() if v > slow_ms]
+    if slow:
+        out.append({"code": "slow_turns", "level": "warn",
+                    "message": f"{len(slow)} turn{'s' if len(slow) != 1 else ''} answered slower than "
+                               f"{int(slow_ms)} ms (worst {int(max(slow))} ms)."})
+    vf = _validation_failures(call)
+    if vf:
+        out.append({"code": "validation_failures", "level": "warn",
+                    "message": f"{vf} validation failure{'s' if vf != 1 else ''} during the call."})
+    if call.events_dropped:
+        out.append({"code": "events_dropped", "level": "warn",
+                    "message": f"{call.events_dropped} telemetry event(s) were dropped; this record is incomplete."})
+    if call.call_ended is None:
+        out.append({"code": "unfinished", "level": "info",
+                    "message": "No call-ended event yet: the call is still running or ended abnormally."})
+    order = {"fail": 0, "warn": 1, "info": 2}
+    out.sort(key=lambda f: order[f["level"]])
+    return out
+
+
+def _outcome(c: _Call) -> str:
+    if c.completed:
+        return "completed"
+    if c.escalated:
+        return "escalated"
+    return "abandoned" if c.call_ended is not None else "in_progress"
+
+
+def call_detail(events: Iterable[Event | Mapping], call_id: str,
+                rates: CostRates | None = None) -> dict | None:
+    """Everything the dashboard shows for ONE call, from its events only (so never any
+    raw value or transcript). None when the call has no call_started event.
+    Offsets are seconds from call_started."""
+    rates = rates or CostRates()
+    calls, _ = _calls([e for e in (events or ())], None)
+    call = next((c for c in calls if c.call_id == call_id), None)
+    if call is None:
+        return None
+    t0 = call.started
+    off = lambda ts: round(max(0.0, (ts - t0).total_seconds()), 3)  # noqa: E731
+    last_ts = call.events[-1].ts
+    end_ts = call.call_ended.ts if call.call_ended is not None else last_ts
+
+    # Step journey: every step_entered is one visit; its duration runs to the next one.
+    entered = [e for e in call.of(tm.STEP_ENTERED) if e.step]
+    visits: dict[str, int] = {}
+    steps = []
+    for i, e in enumerate(entered):
+        nxt = entered[i + 1].ts if i + 1 < len(entered) else end_ts
+        visits[e.step] = visits.get(e.step, 0) + 1
+        steps.append({"step": e.step, "visit": visits[e.step], "entered_s": off(e.ts),
+                      "duration_s": round(max(0.0, (nxt - e.ts).total_seconds()), 3)})
+
+    # Fields: capture status in collection order. Never any value.
+    from insurenow.claim import REQUIRED_ORDER
+    per: dict[str, dict] = {}
+    for e in call.events:
+        f = e.field
+        if not f:
+            continue
+        row = per.setdefault(f, {"field": f, "recorded": 0, "failures": 0, "failure_codes": [],
+                                 "corrections": 0, "first_s": None, "last_ok": None})
+        if e.type == tm.FIELD_RECORDED and e.data.get("ok", True):
+            row["recorded"] += 1
+            row["last_ok"] = True
+            row["first_s"] = off(e.ts) if row["first_s"] is None else row["first_s"]
+        elif e.type == tm.VALIDATION_FAILED:
+            a = e.data.get("attempt")
+            if isinstance(a, (int, float)) and not isinstance(a, bool) and a > 0:
+                row["failures"] += 1
+                row["last_ok"] = False
+            code = e.data.get("reason_code")
+            if isinstance(code, str) and code not in row["failure_codes"]:
+                row["failure_codes"].append(code)
+        elif e.type == tm.CORRECTION:
+            row["corrections"] += 1
+    fields_out = []
+    for name in REQUIRED_ORDER:
+        r = per.pop(name, None)
+        if r is None:
+            if name == "fir_number":
+                continue
+            fields_out.append({"field": name, "status": "not_captured", "recorded": 0, "failures": 0,
+                               "failure_codes": [], "corrections": 0, "first_s": None})
+            continue
+        status = "recorded" if r["last_ok"] else ("failed" if r["failures"] else "not_captured")
+        fields_out.append({**{k: v for k, v in r.items() if k != "last_ok"}, "status": status})
+    for r in per.values():                       # fields outside the collection order
+        status = "recorded" if r["last_ok"] else ("failed" if r["failures"] else "not_captured")
+        fields_out.append({**{k: v for k, v in r.items() if k != "last_ok"}, "status": status})
+
+    # Turns: one row per spoken assistant turn.
+    turns = []
+    for i, e in enumerate(call.spoken_turns(), start=1):
+        d = e.data
+        turns.append({
+            "index": i, "offset_s": off(e.ts),
+            "response_latency_ms": _num(d.get("response_latency_ms")),
+            "latency_source": d.get("latency_source"),
+            "eou_delay_ms": _num(d.get("eou_delay_ms")), "llm_ttft_ms": _num(d.get("llm_ttft_ms")),
+            "tts_ttfb_ms": _num(d.get("tts_ttfb_ms")),
+            "interrupted": d.get("interrupted") is True,
+        })
+    lat = [t["response_latency_ms"] for t in turns if t["response_latency_ms"] is not None]
+
+    escalations = [{"offset_s": off(e.ts), "reason": e.data.get("reason"), "from_step": e.data.get("from_step"),
+                    "upgraded": e.data.get("upgraded") is True, "previous_reason": e.data.get("previous_reason")}
+                   for e in call.of(tm.ESCALATED)]
+    failures = [{"offset_s": off(e.ts), "field": e.field, "reason_code": e.data.get("reason_code"),
+                 "attempt": e.data.get("attempt")} for e in call.of(tm.VALIDATION_FAILED)]
+
+    u = _usage(call)
+    duration = call.duration_s if call.duration_s is not None else (end_ts - t0).total_seconds()
+    subs = call.of(tm.CLAIM_SUBMITTED)
+    cbs = call.of(tm.CALLBACK_REQUESTED)
+    starts = call.of(tm.CALL_STARTED)
+    idx = call.furthest_index
+    return {
+        "call_id": call_id, "started_at": format_ts(t0),
+        "ended_at": format_ts(call.call_ended.ts) if call.call_ended is not None else None,
+        "duration_s": round(duration, 3), "outcome": _outcome(call),
+        "final_step": call.last_step, "furthest_step": STAGES[idx] if idx >= 0 else None,
+        "escalation_reason": call.final_reason,
+        "model": starts[0].data.get("model") if starts else None,
+        "claim_reference": subs[0].data.get("reference") if subs else None,
+        "callback_id": cbs[0].data.get("callback_id") if cbs else None,
+        "events_total": len(call.events), "events_dropped": call.events_dropped,
+        "flags": call_flags(call),
+        "stats": {
+            "turns": len(turns), "latency_p50_ms": percentile(lat, 50), "latency_max_ms": max(lat, default=None),
+            "slow_turns": sum(1 for v in lat if v > Targets().p95_latency_ms_max),
+            "validation_failures": _validation_failures(call), "corrections": len(call.of(tm.CORRECTION)),
+            "danger_signals": len(call.of(tm.DANGER_SIGNAL)),
+            "prompt_tokens": u.prompt, "completion_tokens": u.completion, "cached_tokens": u.cached,
+            "llm_requests": len(call.of(tm.LLM_USAGE)), "tts_chars": u.tts_chars, "stt_audio_s": u.stt_s,
+            "est_cost_usd": _cost(u, duration, rates) if u.any else None,
+            "est_cost_complete": not (rates.llm_input_per_mtok == 0 and rates.llm_output_per_mtok == 0),
+        },
+        "steps": steps, "fields": fields_out, "turns": turns,
+        "escalations": escalations, "validation_failures": failures,
+    }
 
 
 # ---- targets -------------------------------------------------------------------------

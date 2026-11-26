@@ -305,6 +305,9 @@ def clean_call_row(row: m.CallRow) -> dict:
         d[k] = d[k] if d[k] in STEP_NAMES else None
     d["outcome"] = d["outcome"] if d["outcome"] in OUTCOMES else "in_progress"
     d["escalation_reason"] = d["escalation_reason"] if d["escalation_reason"] in ESCALATION_REASONS else None
+    d["validation_failures"] = int(_num(d.get("validation_failures")) or 0)
+    d["max_latency_ms"] = _num(d.get("max_latency_ms"))
+    d["flags"] = [f for f in (d.get("flags") or ()) if f in m.FLAG_CODES]
     return d
 
 
@@ -341,6 +344,61 @@ def clean_event_data(data: Any) -> tuple[dict, int]:
         else:
             dropped += 1
     return out, dropped
+
+
+def _code(v: Any, allowed: Iterable[str]) -> str | None:
+    return v if isinstance(v, str) and v in allowed else None
+
+
+def call_detail_payload(call_id: str, rows: Sequence[Mapping], rates: m.CostRates) -> dict | None:
+    """One call's observability record (metrics.call_detail) plus its event timeline, reduced
+    to closed sets, numbers and allowlisted ids; None if the call is unknown."""
+    d = m.call_detail(rows, call_id, rates)
+    if d is None:
+        return None
+    timeline = call_events_payload(call_id, rows)
+    num = _num
+    out = {
+        "call_id": call_id if CALL_ID_RE.fullmatch(call_id) else None,
+        "started_at": _iso(d["started_at"]), "ended_at": _iso(d["ended_at"]),
+        "duration_s": num(d["duration_s"]),
+        "outcome": _code(d["outcome"], OUTCOMES) or "in_progress",
+        "final_step": _code(d["final_step"], STEP_NAMES), "furthest_step": _code(d["furthest_step"], STEP_NAMES),
+        "escalation_reason": _code(d["escalation_reason"], ESCALATION_REASONS),
+        "model": safe_label(d["model"]) if d["model"] else None,
+        "claim_reference": d["claim_reference"] if isinstance(d["claim_reference"], str)
+        and _REFERENCE_RE.fullmatch(d["claim_reference"]) else None,
+        "callback_id": d["callback_id"] if isinstance(d["callback_id"], str)
+        and _CALLBACK_RE.fullmatch(d["callback_id"]) else None,
+        "events_total": int(num(d["events_total"]) or 0), "events_dropped": int(num(d["events_dropped"]) or 0),
+        "flags": [{"code": f["code"], "level": f["level"], "message": f["message"]}
+                  for f in d["flags"] if f["code"] in m.FLAG_CODES and f["level"] in ("fail", "warn", "info")],
+        "stats": {k: (v if isinstance(v, bool) else num(v)) for k, v in d["stats"].items()},
+        "steps": [{"step": _code(x["step"], STEP_NAMES), "visit": int(x["visit"]),
+                   "entered_s": num(x["entered_s"]), "duration_s": num(x["duration_s"])} for x in d["steps"]],
+        "fields": [{"field": _code(x["field"], FIELD_NAMES),
+                    "status": _code(x["status"], ("recorded", "failed", "not_captured")),
+                    "recorded": int(x["recorded"]), "failures": int(x["failures"]),
+                    "failure_codes": [c for c in x["failure_codes"] if c in VALIDATION_CODES],
+                    "corrections": int(x["corrections"]), "first_s": num(x["first_s"])}
+                   for x in d["fields"] if x["field"] in FIELD_NAMES],
+        "turns": [{"index": int(x["index"]), "offset_s": num(x["offset_s"]),
+                   "response_latency_ms": num(x["response_latency_ms"]),
+                   "latency_source": _code(x["latency_source"], ("e2e", "components")),
+                   "eou_delay_ms": num(x["eou_delay_ms"]), "llm_ttft_ms": num(x["llm_ttft_ms"]),
+                   "tts_ttfb_ms": num(x["tts_ttfb_ms"]), "interrupted": bool(x["interrupted"])}
+                  for x in d["turns"]],
+        "escalations": [{"offset_s": num(x["offset_s"]), "reason": _code(x["reason"], ESCALATION_REASONS),
+                         "from_step": _code(x["from_step"], STEP_NAMES), "upgraded": bool(x["upgraded"]),
+                         "previous_reason": _code(x["previous_reason"], ESCALATION_REASONS)}
+                        for x in d["escalations"]],
+        "validation_failures": [{"offset_s": num(x["offset_s"]), "field": _code(x["field"], FIELD_NAMES),
+                                 "reason_code": _code(x["reason_code"], VALIDATION_CODES),
+                                 "attempt": int(num(x["attempt"]) or 0)} for x in d["validation_failures"]],
+        "timeline": {"truncated": bool(timeline and timeline["truncated"]),
+                     "events": timeline["events"] if timeline else []},
+    }
+    return mask_pii_fields(out)
 
 
 def call_events_payload(call_id: str, rows: Sequence[Mapping]) -> dict | None:

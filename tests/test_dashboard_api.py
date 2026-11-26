@@ -404,6 +404,74 @@ def test_call_events_unknown_404(client):
     assert client.get("/metrics/calls/call_abcdefabcdef/events").status_code == 404
 
 
+# ---- /metrics/calls/{id} (per-call observability) ------------------------------------------------
+
+
+def test_call_detail_completed_call(client):
+    r = client.get(f"/metrics/calls/{HAPPY}")
+    assert r.status_code == 200
+    d = r.json()
+    assert d["call_id"] == HAPPY and d["outcome"] == "completed" and d["furthest_step"] == "DONE"
+    assert d["claim_reference"].startswith("CLM-") and d["model"] == "claude-test"
+    assert d["ended_at"] and d["duration_s"] > 0
+    assert [s["step"] for s in d["steps"]][0] == "CONSENT" and d["steps"][-1]["step"] == "DONE"
+    by = {f["field"]: f for f in d["fields"]}
+    assert by["policy_number"]["status"] == "recorded" and by["policy_number"]["first_s"] is not None
+    assert all(f["status"] == "recorded" for f in d["fields"] if f["field"] != "fir_number")
+    assert d["stats"]["turns"] == 3 and d["stats"]["latency_max_ms"] == 1200.0
+    assert [t["response_latency_ms"] for t in d["turns"]] == [800.0, 1200.0, 900.0]
+    assert d["turns"][0]["eou_delay_ms"] is None or isinstance(d["turns"][0]["eou_delay_ms"], float)
+    assert d["stats"]["prompt_tokens"] == 3000
+    assert d["timeline"]["events"][0]["type"] == "call_started"
+    assert d["flags"] == []
+
+
+def test_call_detail_escalated_call_has_reason_and_no_missed_flag(client):
+    d = client.get(f"/metrics/calls/{INJURY}").json()
+    assert d["outcome"] == "escalated" and d["escalation_reason"] == "injury"
+    assert d["escalations"][0]["reason"] == "injury"
+    assert d["callback_id"].startswith("CB-")
+    assert d["stats"]["danger_signals"] == 1
+    assert "missed_escalation" not in [f["code"] for f in d["flags"]]
+    assert "slow_turns" in [f["code"] for f in d["flags"]]       # 1700 ms > 1500 ms target
+
+
+def test_call_detail_validation_failures_listed_with_codes(client):
+    d = client.get(f"/metrics/calls/{VALIDATION}").json()
+    assert d["escalation_reason"] == "validation"
+    assert d["stats"]["validation_failures"] == 3
+    assert [v["attempt"] for v in d["validation_failures"]] == [1, 2, 3]
+    assert {v["field"] for v in d["validation_failures"]} == {"policy_number"}
+    assert {v["reason_code"] for v in d["validation_failures"]} == {"policy_not_found"}
+    pol = next(f for f in d["fields"] if f["field"] == "policy_number")
+    assert pol["status"] == "failed" and pol["failures"] == 3 and pol["failure_codes"] == ["policy_not_found"]
+    assert "validation_failures" in [f["code"] for f in d["flags"]]
+
+
+def test_call_detail_live_call_is_in_progress(client):
+    d = client.get(f"/metrics/calls/{LIVE}").json()
+    assert d["outcome"] == "in_progress" and d["ended_at"] is None
+    assert "unfinished" in [f["code"] for f in d["flags"]]
+
+
+def test_call_detail_rows_in_list_carry_flags(client):
+    rows = {r["call_id"]: r for r in client.get("/metrics/calls").json()}
+    assert rows[VALIDATION]["validation_failures"] == 3 and "validation_failures" in rows[VALIDATION]["flags"]
+    assert rows[INJURY]["max_latency_ms"] == 1700.0 and "slow_turns" in rows[INJURY]["flags"]
+    assert rows[HAPPY]["flags"] == []
+    assert all(set(r["flags"]) <= set(m.FLAG_CODES) for r in rows.values())
+
+
+@pytest.mark.parametrize("bad", ["call_123", "call_XYZXYZXYZXYZ", "9876543210"])
+def test_call_detail_bad_id_422(client, bad):
+    r = client.get(f"/metrics/calls/{bad}")
+    assert r.status_code == 422 and "9876543210" not in r.text
+
+
+def test_call_detail_unknown_404(client):
+    assert client.get("/metrics/calls/call_abcdefabcdef").status_code == 404
+
+
 # ---- evals -----------------------------------------------------------------------------------
 
 
@@ -493,6 +561,7 @@ def all_responses(c):
     paths = ["/metrics/summary?since=30d", "/metrics/funnel?since=30d", "/metrics/latency?since=30d",
              "/metrics/calls?since=30d", "/evals/runs", "/evals/summary",
              *(f"/metrics/calls/{r['call_id']}/events" for r in rows if r["call_id"]),
+             *(f"/metrics/calls/{r['call_id']}" for r in rows if r["call_id"]),
              *(f"/evals/runs/{x['id']}" for x in c.get("/evals/runs").json())]
     return {p: c.get(p) for p in paths}
 
@@ -500,7 +569,7 @@ def all_responses(c):
 def test_no_pii_reaches_any_response(client, seeded, eval_ids):
     add_malicious(seeded)
     out = all_responses(client)
-    assert f"/metrics/calls/{HAPPY}/events" in out
+    assert f"/metrics/calls/{HAPPY}/events" in out and f"/metrics/calls/{HAPPY}" in out
     for path, r in out.items():
         assert r.status_code == 200, path
         for raw in PII:
@@ -522,7 +591,8 @@ class Broken:
 
 
 @pytest.mark.parametrize("path", ["/metrics/summary", "/metrics/funnel", "/metrics/latency", "/metrics/calls",
-                                  f"/metrics/calls/{HAPPY}/events", "/evals/runs", "/evals/summary",
+                                  f"/metrics/calls/{HAPPY}/events", f"/metrics/calls/{HAPPY}",
+                                  "/evals/runs", "/evals/summary",
                                   "/evals/runs/1"])
 def test_store_failure_503(path):
     c = TestClient(create_app(SETTINGS, Broken(), static_dir="/nonexistent", cost_rates=RATES,

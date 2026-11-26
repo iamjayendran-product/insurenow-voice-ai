@@ -15,7 +15,7 @@ from insurenow.store import SqliteClaimStore, seed_policies
 
 WEB = Path(DEFAULT_STATIC_DIR)
 JS_FILES = ["app.js", "render.js", "mock.js", "admin.js", "config.js",
-            "dashboard.js", "dashboard-render.js", "dashboard-mock.js"]
+            "dashboard.js", "dashboard-render.js", "dashboard-mock.js", "calls-logic.js", "call-detail.js"]
 HTML_FILES = ["index.html", "admin.html", "dashboard.html"]
 SETTINGS = Settings("wss://lk.example.test", "devkey", "s" * 40)
 
@@ -33,6 +33,7 @@ def client():
     ("/mock.js", "javascript"), ("/admin.js", "javascript"), ("/config.js", "javascript"),
     ("/dashboard.html", "text/html"), ("/dashboard.js", "javascript"), ("/dashboard-render.js", "javascript"),
     ("/dashboard-mock.js", "javascript"), ("/dashboard.css", "text/css"),
+    ("/calls-logic.js", "javascript"), ("/call-detail.js", "javascript"),
     ("/glass.css", "text/css"), ("/call.css", "text/css"), ("/logo.svg", "image/svg+xml"),
     ("/favicon.svg", "image/svg+xml"),
 ])
@@ -170,3 +171,29 @@ def test_call_page_controls_are_icon_buttons_with_state_labels(client):
     assert 'class="david"' in html and 'class="talk"' in html
     css = client.get("/call.css").text
     assert "--start" in css and "--end" in css
+
+
+def test_dashboard_has_overview_and_calls_views(client):
+    html = client.get("/dashboard.html").text
+    for ident in ("tab-overview", "tab-calls", "view-overview", "view-calls", "calls-layout", "call-filters",
+                  "call-search", "call-list", "call-detail"):
+        assert f'id="{ident}"' in html, ident
+    assert 'href="#/overview"' in html and 'href="#/calls"' in html
+    assert html.count("aria-live") == 1          # only the overall-status region announces updates
+
+
+def test_calls_view_wiring(client):
+    js = client.get("/dashboard.js").text
+    assert "parseRoute" in js and "hashchange" in js and "src.detail" in js
+    assert "/metrics/calls/${encodeURIComponent(callId)}" in js
+    assert "console." not in js and "console." not in client.get("/call-detail.js").text
+    detail = client.get("/call-detail.js").text
+    assert "innerHTML" not in detail and "innerHTML" not in client.get("/calls-logic.js").text   # DOM built, never HTML strings
+    assert "fetch" not in client.get("/calls-logic.js").text
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_calls_logic_unit_tests():
+    r = subprocess.run(["node", str(Path(__file__).parent / "calls_logic.test.mjs")],
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stdout + r.stderr

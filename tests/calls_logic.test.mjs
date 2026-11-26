@@ -1,0 +1,108 @@
+import assert from "node:assert/strict";
+import {
+  OUTCOME_FILTERS, codeLabel, countByFilter, eventGroup, fieldSummary, filterCalls, filterEvents, flagMeta, fmtOffset,
+  parseRoute, routeHash, stepSegments, turnBars,
+} from "../web/calls-logic.js";
+import { mockBundle, mockDetail } from "../web/dashboard-mock.js";
+
+// routing: only a well-formed call id selects a call; anything else falls back safely
+const ID = "call_0123456789ab";
+assert.deepEqual(parseRoute(`#/calls/${ID}`), { view: "calls", callId: ID });
+assert.deepEqual(parseRoute("#/calls"), { view: "calls", callId: null });
+assert.deepEqual(parseRoute("#/calls/call_XYZ"), { view: "calls", callId: null });
+assert.deepEqual(parseRoute("#/calls/<script>"), { view: "calls", callId: null });
+assert.deepEqual(parseRoute(""), { view: "overview", callId: null });
+assert.deepEqual(parseRoute("#/overview"), { view: "overview", callId: null });
+assert.deepEqual(parseRoute("#/nonsense/x"), { view: "overview", callId: null });
+assert.equal(routeHash("calls", ID), `#/calls/${ID}`);
+assert.equal(routeHash("calls", "bad"), "#/calls");
+assert.equal(routeHash("overview"), "#/overview");
+
+// filters and counts
+const rows = [
+  { call_id: "call_000000000001", outcome: "completed", flags: [] },
+  { call_id: "call_000000000002", outcome: "escalated", flags: ["slow_turns"] },
+  { call_id: "call_00000000000a", outcome: "abandoned", flags: ["missed_escalation", "validation_failures"] },
+  { call_id: "call_000000000004", outcome: "in_progress", flags: ["unfinished"] },
+];
+assert.equal(filterCalls(rows).length, 4);
+assert.deepEqual(filterCalls(rows, { outcome: "escalated" }).map((r) => r.call_id), ["call_000000000002"]);
+assert.equal(filterCalls(rows, { outcome: "flagged" }).length, 3);
+assert.deepEqual(filterCalls(rows, { query: " 00000A " }).map((r) => r.call_id), ["call_00000000000a"]);  // trimmed, case-insensitive
+assert.deepEqual(filterCalls(rows, { outcome: "completed", query: "0002" }), []);                          // both apply
+assert.deepEqual(filterCalls(null), []);
+const counts = countByFilter(rows);
+assert.deepEqual(counts, { all: 4, completed: 1, escalated: 1, abandoned: 1, in_progress: 1, flagged: 3 });
+assert.deepEqual(OUTCOME_FILTERS.map((f) => f.key), Object.keys(counts));
+
+// flags are never colour alone: every code has an icon and a label
+for (const code of ["missed_escalation", "slow_turns", "validation_failures", "events_dropped", "unfinished", "something_new"]) {
+  const m = flagMeta(code);
+  assert.ok(m.icon && m.label && m.short, code);
+}
+assert.equal(codeLabel("policy_expired"), "Policy expired");
+assert.equal(codeLabel("brand_new_code"), "brand_new_code");
+
+// offsets
+assert.equal(fmtOffset(0), "+0.0 s");
+assert.equal(fmtOffset(42.14), "+42.1 s");
+assert.equal(fmtOffset(65), "+1 min 05 s");
+assert.equal(fmtOffset(null), "—");
+
+// journey: segments add up to 100, quick steps stay visible, repeat visits are kept
+const segs = stepSegments([
+  { step: "CONSENT", visit: 1, duration_s: 0.2 }, { step: "SAFETY", visit: 1, duration_s: 50 },
+  { step: "POLICY", visit: 1, duration_s: 50 }, { step: "SAFETY", visit: 2, duration_s: 0 },
+]);
+assert.equal(segs.length, 4);
+assert.ok(Math.abs(segs.reduce((a, s) => a + s.pct, 0) - 100) < 1e-9);
+assert.ok(segs.every((s) => s.pct >= 3), "minimum width keeps tiny steps visible");
+assert.equal(segs[3].visit, 2);
+assert.deepEqual(stepSegments([]), []);
+assert.ok(Math.abs(stepSegments([{ step: "A", duration_s: 0 }, { step: "B", duration_s: 0 }])[0].pct - 50) < 1e-9);
+
+// fields
+assert.deepEqual(fieldSummary([{ status: "recorded" }, { status: "failed" }, { status: "not_captured" }, { status: "recorded" }]),
+  { captured: 2, failed: 1, total: 4 });
+
+// latency chart: shared axis, target mark, slow turns flagged, missing parts skipped
+const bars = turnBars([
+  { index: 1, offset_s: 5, response_latency_ms: 900, eou_delay_ms: 300, llm_ttft_ms: 400, tts_ttfb_ms: 150, latency_source: "e2e" },
+  { index: 2, offset_s: 9, response_latency_ms: 2100, latency_source: "components" },
+  { index: 3, offset_s: 12, response_latency_ms: null },
+], 1500);
+assert.equal(bars.axisMs, 2500);
+assert.ok(bars.targetPct > 0 && bars.targetPct < 100);
+assert.deepEqual(bars.rows.map((r) => r.slow), [false, true, false]);
+assert.equal(bars.rows[0].parts.length, 3);
+assert.equal(bars.rows[1].parts.length, 0);
+assert.equal(bars.rows[2].total, null);
+assert.equal(bars.rows[2].totalPct, 0);
+assert.ok(bars.rows.every((r) => r.totalPct <= 100));
+assert.equal(turnBars([], 1500).rows.length, 0);
+
+// events
+assert.equal(eventGroup("escalated"), "safety");
+assert.equal(eventGroup("turn_metrics"), "turns");
+assert.equal(eventGroup("field_recorded"), "flow");
+assert.equal(eventGroup("unheard_of"), "flow");
+const evs = [{ type: "step_entered" }, { type: "turn_metrics" }, { type: "escalated" }];
+assert.equal(filterEvents(evs, "all").length, 3);
+assert.deepEqual(filterEvents(evs, "safety").map((e) => e.type), ["escalated"]);
+
+// mock detail has the same shape the renderer reads, for every mock call
+const now = Date.UTC(2026, 10, 10, 12);
+for (const variant of ["1", "fail"]) {
+  const bundle = mockBundle(variant, "24h", now);
+  for (const row of bundle.calls) {
+    const d = mockDetail(row.call_id, variant, now);
+    for (const key of ["steps", "fields", "turns", "flags", "escalations", "validation_failures"]) assert.ok(Array.isArray(d[key]), key);
+    assert.ok(d.timeline && Array.isArray(d.timeline.events) && d.stats && d.fields.length >= 16);
+    assert.deepEqual(d.flags.map((f) => f.code).sort(), [...row.flags].sort(), "list flags match detail flags");
+    assert.equal(d.outcome, row.outcome);
+    const segsFor = stepSegments(d.steps);
+    assert.ok(Math.abs(segsFor.reduce((a, s) => a + s.pct, 0) - 100) < 1e-6);
+  }
+}
+assert.throws(() => mockDetail("call_ffffffffffff", "1", now));
+console.log("ok");

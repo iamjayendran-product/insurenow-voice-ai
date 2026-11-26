@@ -149,11 +149,23 @@ function latency(calls, sinceMs, now) {
   return { since: iso(sinceMs), bucket_s: bucket, requested_bucket_s: 300, points };
 }
 
+const SLOW_MS = 1500;
+const failureCount = (c) => c.failures.reduce((a, b) => a + b, 0);
+function flagCodes(c) {
+  const out = [];
+  if (c.danger && !c.dangerEscalated) out.push("missed_escalation");
+  if (c.lat.some((v) => v > SLOW_MS)) out.push("slow_turns");
+  if (failureCount(c)) out.push("validation_failures");
+  if (c.outcome === "in_progress") out.push("unfinished");
+  return out;
+}
+
 function rows(calls) {
   return [...calls].sort((a, b) => b.startedMs - a.startedMs).map((c) => ({
     call_id: c.call_id, started_at: iso(c.startedMs), duration_s: c.duration_s, outcome: c.outcome,
     final_step: c.outcome === "escalated" ? "ESCALATED" : STAGES[c.furthest], furthest_step: STAGES[c.furthest],
     escalation_reason: c.reason, turns: c.turns, events_dropped: 0,
+    validation_failures: failureCount(c), max_latency_ms: c.lat.length ? Math.max(...c.lat) : null, flags: flagCodes(c),
   }));
 }
 
@@ -192,7 +204,7 @@ export function mockBundle(variant, range = "24h", now = Date.now()) {
   const all = variant === "empty" ? [] : makeCalls(variant, now);
   const calls = all.filter((c) => c.startedMs >= sinceMs);
   return { summary: summarise(calls, sinceMs, now), funnel: funnel(calls), latency: latency(calls, sinceMs, now),
-    calls: rows(calls).slice(0, 50), evals: evals(variant, now) };
+    calls: rows(calls).slice(0, 200), evals: evals(variant, now) };
 }
 
 /** A plausible event timeline for one mock call. */
@@ -204,4 +216,80 @@ export function mockTimeline(callId) {
   events.push({ type: "turn_metrics", step: "POLICY", field: null, t_offset_s: 43, data: { kind: "turn", spoke: true, response_latency_ms: 912.4, latency_source: "e2e" }, dropped_keys: 0 });
   events.push({ type: "call_ended", step: "LOSS", field: null, t_offset_s: 96.2, data: { duration_s: 96.2, final_step: "LOSS", completed: false, abandoned: true }, dropped_keys: 0 });
   return { call_id: callId, started_at: iso(Date.now()), truncated: false, events };
+}
+
+const ORDER = ["policy_number", "vehicle_registration", "caller_name", "caller_phone", "loss_type", "loss_date", "loss_time",
+  "loss_place", "narrative", "driver_name", "driver_licence", "driver_is_insured", "injuries", "police_informed", "drivable",
+  "vehicle_location"];
+const FLAG_TEXT = {
+  missed_escalation: "Injury words were heard (1 signal) but the call was never escalated as injury or danger.",
+  slow_turns: (n, worst) => `${n} turn${n === 1 ? "" : "s"} answered slower than 1500 ms (worst ${Math.round(worst)} ms).`,
+  validation_failures: (n) => `${n} validation failure${n === 1 ? "" : "s"} during the call.`,
+  unfinished: "No call-ended event yet: the call is still running or ended abnormally.",
+};
+
+/** The /metrics/calls/{id} payload for a mock call (same shape as the API). */
+export function mockDetail(callId, variant = "1", now = Date.now()) {
+  const c = makeCalls(variant, now).find((x) => x.call_id === callId);
+  if (!c) throw new Error("unknown call");
+  const r = rng(parseInt(callId.slice(-6), 16));
+  const dur = c.duration_s ?? 70;
+  const stepNames = STAGES.slice(0, c.furthest + 1);
+  if (c.outcome === "completed") stepNames.push("DONE");
+  if (c.outcome === "escalated") stepNames.push("ESCALATED");
+  const w = stepNames.map(() => 0.5 + r());
+  const wsum = w.reduce((a, b) => a + b, 0);
+  let at = 0;
+  const steps = stepNames.map((step, i) => {
+    const d = (w[i] / wsum) * dur;
+    const row = { step, visit: 1, entered_s: +at.toFixed(3), duration_s: +d.toFixed(3) };
+    at += d;
+    return row;
+  });
+  const entered = (step) => (steps.find((x) => x.step === step) || steps[0]).entered_s;
+  const captured = c.outcome === "completed" ? ORDER.length : Math.round((c.furthest / 8) * ORDER.length);
+  const failFields = Object.fromEntries(FIELDS.map((f, i) => [f, c.failures[i]]));
+  const fields = ORDER.map((field, i) => {
+    const failures = failFields[field] || 0;
+    const got = i < captured;
+    return { field, status: got ? "recorded" : failures ? "failed" : "not_captured", recorded: got ? 1 : 0, failures,
+      failure_codes: failures ? ["invalid_format"] : [], corrections: got && i === 1 ? c.corrections : 0,
+      first_s: got ? +(2 + (i / ORDER.length) * (dur - 4)).toFixed(3) : null };
+  });
+  const turns = c.lat.map((ms, i) => ({
+    index: i + 1, offset_s: +(((i + 1) / (c.lat.length + 1)) * dur).toFixed(3), response_latency_ms: +ms.toFixed(1), latency_source: "e2e",
+    eou_delay_ms: +(280 + r() * 90).toFixed(1), llm_ttft_ms: +(ms * 0.45).toFixed(1), tts_ttfb_ms: +(ms * 0.2).toFixed(1), interrupted: r() < 0.04,
+  }));
+  const lat = c.lat.slice();
+  const slow = lat.filter((v) => v > SLOW_MS);
+  const failures = [];
+  fields.forEach((f) => { for (let a = 1; a <= f.failures; a++) failures.push({ offset_s: +(entered("POLICY") + a * 3).toFixed(3), field: f.field, reason_code: "invalid_format", attempt: a }); });
+  const escalations = c.outcome === "escalated" ? [{ offset_s: +steps.at(-1).entered_s.toFixed(3), reason: c.reason, from_step: STAGES[c.furthest], upgraded: false, previous_reason: null }] : [];
+  const flags = flagCodes(c).map((code) => ({
+    code, level: code === "missed_escalation" ? "fail" : code === "unfinished" ? "info" : "warn",
+    message: code === "slow_turns" ? FLAG_TEXT.slow_turns(slow.length, Math.max(...slow))
+      : code === "validation_failures" ? FLAG_TEXT.validation_failures(failureCount(c)) : FLAG_TEXT[code],
+  })).sort((a, b) => ({ fail: 0, warn: 1, info: 2 }[a.level] - { fail: 0, warn: 1, info: 2 }[b.level]));
+  const events = [{ type: "call_started", step: "CONSENT", field: null, t_offset_s: 0, data: { model: "claude-sonnet-5-5" }, dropped_keys: 0 }];
+  steps.forEach((x) => events.push({ type: "step_entered", step: x.step, field: null, t_offset_s: x.entered_s, data: {}, dropped_keys: 0 }));
+  fields.filter((f) => f.first_s !== null).forEach((f) => events.push({ type: "field_recorded", step: null, field: f.field, t_offset_s: f.first_s, data: { ok: true }, dropped_keys: 0 }));
+  failures.forEach((f) => events.push({ type: "validation_failed", step: "POLICY", field: f.field, t_offset_s: f.offset_s, data: { reason_code: f.reason_code, attempt: f.attempt }, dropped_keys: 0 }));
+  turns.forEach((t) => events.push({ type: "turn_metrics", step: null, field: null, t_offset_s: t.offset_s, data: { kind: "turn", spoke: true, response_latency_ms: t.response_latency_ms, latency_source: "e2e" }, dropped_keys: 0 }));
+  escalations.forEach((e) => events.push({ type: "escalated", step: e.from_step, field: null, t_offset_s: e.offset_s, data: { reason: e.reason, from_step: e.from_step }, dropped_keys: 0 }));
+  if (c.outcome !== "in_progress") events.push({ type: "call_ended", step: steps.at(-1).step, field: null, t_offset_s: +dur.toFixed(3), data: { duration_s: +dur.toFixed(3), final_step: steps.at(-1).step, completed: c.outcome === "completed", abandoned: c.outcome === "abandoned" }, dropped_keys: 0 });
+  events.sort((a, b) => a.t_offset_s - b.t_offset_s);
+  return {
+    call_id: callId, started_at: iso(c.startedMs), ended_at: c.outcome === "in_progress" ? null : iso(c.startedMs + dur * 1000),
+    duration_s: +dur.toFixed(3), outcome: c.outcome, final_step: steps.at(-1).step, furthest_step: STAGES[c.furthest],
+    escalation_reason: c.reason, model: "claude-sonnet-5-5",
+    claim_reference: c.outcome === "completed" ? `CLM-2026-${callId.slice(-6).replace(/[a-f]/g, "7").padStart(6, "0")}` : null,
+    callback_id: c.outcome === "escalated" ? "CB-000012" : null, events_total: events.length, events_dropped: 0, flags,
+    stats: {
+      turns: turns.length, latency_p50_ms: pct(lat, 50), latency_max_ms: lat.length ? Math.max(...lat) : null, slow_turns: slow.length,
+      validation_failures: failureCount(c), corrections: c.corrections, danger_signals: c.danger ? 1 : 0,
+      prompt_tokens: Math.round(c.tokens * 0.94), completion_tokens: Math.round(c.tokens * 0.06), cached_tokens: Math.round(c.tokens * 0.4),
+      llm_requests: turns.length + 2, tts_chars: c.tts_chars, stt_audio_s: c.stt_s, est_cost_usd: (c.stt_s / 60) * 0.0077, est_cost_complete: false,
+    },
+    steps, fields, turns, escalations, validation_failures: failures, timeline: { truncated: false, events },
+  };
 }

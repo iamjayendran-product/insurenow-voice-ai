@@ -544,43 +544,16 @@ export function renderEvals(root, evals) {
 
 const OUTCOME_LABELS = { completed: "Completed", escalated: "Escalated", abandoned: "Abandoned", in_progress: "In progress" };
 
-function timelineList(payload) {
-  const evs = (payload && payload.events) || [];
-  if (!evs.length) return empty("No events");
-  return el("ol", { class: "timeline" }, evs.map((e) => {
-    const bits = Object.entries(e.data || {}).map(([k, v]) => `${k}=${v === null ? "—" : String(v)}`);
-    return el("li", {}, el("span", { class: "t", text: `+${Number(e.t_offset_s).toFixed(1)} s` }), " ",
-      el("strong", { text: e.type.replace(/_/g, " ") }),
-      e.step ? ` [${STAGE_LABELS[e.step] || e.step}]` : "", e.field ? ` ${e.field}` : "",
-      bits.length ? el("span", { class: "muted", text: ` ${bits.join(", ")}` }) : null);
-  }));
-}
-
-export function renderCalls(root, calls, { loadTimeline, openIds = new Set(), nowMs = Date.now() } = {}) {
+export function renderCalls(root, calls, { nowMs = Date.now() } = {}) {
   panelBody(root);
   const rows = Array.isArray(calls) ? calls : [];
   if (!rows.length) { root.append(empty("No calls in this period")); return; }
   const table = el("table", { class: "calls" }, el("caption", { class: "sr-only", text: "Recent calls, newest first" }));
-  table.append(el("thead", {}, el("tr", {}, ["Time", "Outcome", "Furthest step", "Duration", "Escalation reason", "Turns", "Events"]
+  table.append(el("thead", {}, el("tr", {}, ["Time", "Outcome", "Furthest step", "Duration", "Escalation reason", "Turns", "Details"]
     .map((h) => el("th", { scope: "col", text: h })))));
   const tbody = el("tbody");
   for (const r of rows) {
     const reason = r.escalation_reason;
-    const detailsCell = el("td");
-    if (r.call_id && loadTimeline) {
-      const det = el("details", { class: "call-detail" }, el("summary", { text: "Timeline", "aria-label": `Event timeline for call at ${timeLabel(r.started_at)}` }));
-      const body = el("div", { class: "timeline-body" });
-      det.append(body);
-      det.addEventListener("toggle", () => {
-        if (!det.open) { openIds.delete(r.call_id); return; }
-        openIds.add(r.call_id);
-        body.replaceChildren(el("p", { class: "muted", text: "Loading…" }));
-        Promise.resolve(loadTimeline(r.call_id)).then((p) => body.replaceChildren(timelineList(p)),
-          () => body.replaceChildren(el("p", { class: "error", text: "Could not load the timeline." })));
-      });
-      detailsCell.append(det);
-      if (openIds.has(r.call_id)) det.open = true;
-    } else detailsCell.textContent = "—";
     tbody.append(el("tr", {},
       el("td", { title: r.started_at, text: `${timeLabel(r.started_at)} (${relTime(r.started_at, nowMs)})` }),
       el("td", {}, el("span", { class: `outcome o-${r.outcome}`, text: OUTCOME_LABELS[r.outcome] || r.outcome })),
@@ -588,7 +561,7 @@ export function renderCalls(root, calls, { loadTimeline, openIds = new Set(), no
       el("td", { text: fmtDuration(r.duration_s) }),
       el("td", {}, reason ? (EMERGENCY_REASONS.has(reason) ? el("span", { class: "tag-emerg", text: `⚠ ${REASON_LABELS[reason]}` }) : REASON_LABELS[reason] || reason) : "—"),
       el("td", { text: fmtNum(r.turns) }),
-      detailsCell));
+      el("td", {}, r.call_id ? el("a", { class: "detail-link", href: `#/calls/${r.call_id}`, text: "View details →" }) : "—")));
   }
   table.append(tbody);
   root.append(el("div", { class: "table-wrap" }, table));

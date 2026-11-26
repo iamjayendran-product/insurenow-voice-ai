@@ -56,7 +56,7 @@ Then open:
 
 - <http://localhost:8000/> to place a call
 - <http://localhost:8000/admin.html> for submitted claims and callback requests
-- <http://localhost:8000/dashboard.html> for the monitoring dashboard (polls every 10 seconds)
+- <http://localhost:8000/dashboard.html> for the monitoring dashboard (polls every 10 seconds). **Overview** shows the KPIs; **Calls** lists every call (filter by outcome, search by call ID) and opens one call's details: step-by-step journey with time spent, which fields were captured or failed, response time per turn, escalations and validation failures, token and cost usage, and the full event log. Calls that need a look (a missed injury escalation, slow replies, validation failures, dropped events) are flagged. A call's link, such as `/dashboard.html#/calls/call_0123456789ab`, can be shared. Claim values and transcripts are never stored or shown, only field names, statuses and codes.
 
 ## Demo script
 
