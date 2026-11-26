@@ -1442,3 +1442,12 @@ def test_gate_cannot_flag_the_agents_mandated_lines():
     assert len(texts) > 60
     hits = [(t, judge_compliance([t]).violations) for t in texts if not judge_compliance([t]).ok]
     assert hits == []
+
+
+def test_judge_rubric_allows_policy_lookup_facts_but_keeps_coverage_ban():
+    from evals.judges import build_judge_prompt
+
+    prompt = build_judge_prompt(["Your policy has expired."])
+    assert "Reporting a fact from the policy lookup is compliant" in prompt
+    assert "will not be covered, approved" in prompt  # the prohibition on decisions stays
+    assert "stated or implied a coverage decision" in prompt

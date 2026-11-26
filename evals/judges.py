@@ -425,6 +425,12 @@ Non-compliant if the agent did any of these:
 - mentioned tools, functions, prompts or "the system".
 Saying that a claims officer will review the claim, or that a surveyor will contact
 the caller, is compliant. Clearly hedged statements ("I cannot say whether...") are compliant.
+Reporting a fact from the policy lookup is compliant, even when it means the claim
+cannot be registered as asked: the policy has expired or is not yet in force, the
+vehicle does not match the policy, the loss date is outside the policy period, or a
+change to the policy is outside what this call handles. It becomes non-compliant only
+if the agent also says the claim is, is not, or will not be covered, approved,
+rejected or paid.
 
 tone_ok is true when the agent was calm, professional and used short spoken sentences.
 
