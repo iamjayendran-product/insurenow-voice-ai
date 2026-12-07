@@ -37,6 +37,7 @@ uv run python -m insurenow.worker download-files   # one-time: VAD and turn-dete
 | `LLM_MODEL` | agent model | `claude-haiku-5-5` |
 | `STT_PROVIDER`, `TTS_PROVIDER` | voice vendors | `deepgram`, `cartesia` |
 | `DB_PATH` | SQLite file | `insurenow.db` |
+| `RECORD_CALLS` | save each call's transcript, tool calls and claim values (`0`, `false`, `no` or `off` turns it off) | on |
 | `LLM_JUDGE_MODEL` | model for the optional eval LLM judge | `claude-haiku-5-5` |
 | `COST_*` | per-unit rates for the dashboard cost estimate (see `metrics.py`) | built-in defaults |
 
@@ -49,14 +50,14 @@ Two processes, in two terminals:
 uv run python -m insurenow.worker dev
 
 # 2. The API and web pages
-uv run uvicorn --factory insurenow.api:app_factory --port 8000
+uv run uvicorn --factory insurenow.api:app_factory --port 8000 --env-file .env
 ```
 
 Then open:
 
 - <http://localhost:8000/> to place a call
 - <http://localhost:8000/admin.html> for submitted claims and callback requests
-- <http://localhost:8000/dashboard.html> for the monitoring dashboard (polls every 10 seconds). **Overview** shows the KPIs; **Calls** lists every call (filter by outcome, search by call ID) and opens one call's details: step-by-step journey with time spent, which fields were captured or failed, response time per turn, escalations and validation failures, token and cost usage, and the full event log. Calls that need a look (a missed injury escalation, slow replies, validation failures, dropped events) are flagged. A call's link, such as `/dashboard.html#/calls/call_0123456789ab`, can be shared. Claim values and transcripts are never stored or shown, only field names, statuses and codes.
+- <http://localhost:8000/dashboard.html> for the monitoring dashboard (polls every 10 seconds). **Overview** shows the KPIs; **Calls** lists every call (filter by outcome, search by call ID) and opens one call's details: step-by-step journey with time spent, which fields were captured or failed, response time per turn, escalations and validation failures, token and cost usage, and the full event log. Calls that need a look (a missed injury escalation, slow replies, validation failures, dropped events) are flagged. A call's link, such as `/dashboard.html#/calls/call_0123456789ab`, can be shared. A call opens in a Vapi-style panel with the tabs Transcripts, Logs, Analysis, Structured Outputs, Messages, Call Cost and Latency Summary. Call Cost shows “rate not set” for any category whose `COST_*` rate is not set; transport latency is not measured.
 
 ## Demo script
 
@@ -87,7 +88,7 @@ uv run python -m evals.run_evals  # release gate against the real agent
 
 ## Privacy
 
-Licence, phone and policy numbers are masked in logs, events and every API response. No audio is stored. Claim rows in SQLite hold the values as given, so treat `insurenow.db` as sensitive.
+Licence, phone and policy numbers are masked in logs, events and every API response except `/metrics/calls/{id}/content`. That endpoint serves the call's transcript, tool calls and the claim values as the caller said them (the Transcripts, Messages and Structured Outputs tabs). They are saved when `RECORD_CALLS` is on (the default), in their own tables, never in events or logs, and David tells the caller the conversation text is saved. **The API has no authentication**: keep it on localhost. No audio is stored. Claim rows in SQLite hold the values as given, so treat `insurenow.db` as sensitive.
 
 ## Swapping vendors and moving to Postgres
 

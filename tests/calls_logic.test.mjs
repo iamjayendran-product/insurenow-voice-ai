@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import {
   OUTCOME_FILTERS, codeLabel, countByFilter, eventGroup, fieldSummary, filterCalls, filterEvents, flagMeta, fmtOffset,
-  parseRoute, routeHash, stepSegments, turnBars, TABS, structuredRows, donutSegments,
+  parseRoute, routeHash, stepSegments, turnBars, TABS, structuredRows, donutSegments, shortCallId,
 } from "../web/calls-logic.js";
-import { mockBundle, mockContent, mockDetail } from "../web/dashboard-mock.js";
+import { mockAssistant, mockBundle, mockContent, mockDetail } from "../web/dashboard-mock.js";
 
 // routing: only a well-formed call id selects a call; anything else falls back safely
 const ID = "call_0123456789ab";
@@ -14,6 +14,15 @@ assert.deepEqual(parseRoute("#/calls/<script>"), { view: "calls", callId: null, 
 assert.deepEqual(parseRoute(""), { view: "overview", callId: null, tab: "transcripts" });
 assert.deepEqual(parseRoute("#/overview"), { view: "overview", callId: null, tab: "transcripts" });
 assert.deepEqual(parseRoute("#/nonsense/x"), { view: "overview", callId: null, tab: "transcripts" });
+
+// Vapi-style list: short ids ("0123...89ab"), and a Call Types filter
+assert.equal(shortCallId("call_0123456789ab"), "0123...89ab");
+assert.equal(shortCallId("weird"), "weird");
+assert.equal(shortCallId(null), "—");
+const typed = [{ call_id: "call_000000000001", outcome: "completed", type: "Web" }, { call_id: "call_000000000002", outcome: "completed", type: "Phone" }];
+assert.equal(filterCalls(typed, { type: "all" }).length, 2);
+assert.deepEqual(filterCalls(typed, { type: "Web" }).map((r) => r.call_id), ["call_000000000001"]);
+assert.equal(filterCalls(typed, { type: "Web", query: "0002" }).length, 0);
 
 // tabs: fixed order, in the URL so a refresh keeps the selected tab; unknown tabs fall back
 assert.deepEqual(TABS.map((t) => t.key), ["transcripts", "logs", "analysis", "structured", "messages", "cost", "latency"]);
@@ -136,6 +145,10 @@ assert.deepEqual(donutSegments([{ key: "stt", usd: 0 }]), []);
 assert.deepEqual(donutSegments(undefined), []);
 for (const variant of ["1", "fail"]) {
   const row = mockBundle(variant, "24h", now).calls[0];
+  assert.ok(["completed", "escalated", "abandoned", "in_progress"].includes(row.ended_reason) && row.type === "Web" && row.model, "list row has Vapi columns");
+  const a = mockAssistant(variant, now);
+  assert.equal(a.name, "David");
+  assert.ok(a.transcriber.provider && a.model.model && a.voice.provider);
   const d = mockDetail(row.call_id, variant, now);
   assert.deepEqual(d.cost_breakdown.items.map((i) => i.key), ["stt", "llm", "tts", "platform"]);
   assert.deepEqual(d.latency_summary.components.map((c) => c.key), ["transcriber", "endpointing", "llm", "voice", "transport"]);

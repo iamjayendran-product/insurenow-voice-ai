@@ -176,7 +176,7 @@ def test_call_page_controls_are_icon_buttons_with_state_labels(client):
 def test_dashboard_has_overview_and_calls_views(client):
     html = client.get("/dashboard.html").text
     for ident in ("tab-overview", "tab-calls", "view-overview", "view-calls", "calls-layout", "call-filters",
-                  "call-search", "call-list", "call-detail"):
+                  "call-search", "call-list", "call-detail", "call-type", "assistant-strip"):
         assert f'id="{ident}"' in html, ident
     assert 'href="#/overview"' in html and 'href="#/calls"' in html
     assert html.count("aria-live") == 1          # only the overall-status region announces updates

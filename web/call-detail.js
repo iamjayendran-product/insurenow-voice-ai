@@ -5,7 +5,7 @@ import {
   EMERGENCY_REASONS, LATENCY_TARGET_MS, REASON_LABELS, STAGE_LABELS, el, fmtDuration, fmtMs, fmtNum, fmtUsd, relTime,
 } from "./dashboard-render.js";
 import {
-  EVENT_GROUPS, OUTCOME_LABELS, codeLabel, fieldLabel, fieldSummary, filterEvents, flagMeta, fmtOffset, stepSegments,
+  EVENT_GROUPS, OUTCOME_LABELS, codeLabel, shortCallId, fieldLabel, fieldSummary, filterEvents, flagMeta, fmtOffset, stepSegments,
   turnBars,
 } from "./calls-logic.js";
 import { costTab, latencyTab } from "./call-cost.js";
@@ -39,6 +39,7 @@ export function renderCallsList(root, rows, { selectedId = null, nowMs = Date.no
   if (!rows.length) { root.append(el("li", { class: "empty", text: emptyText })); return; }
   for (const r of rows) {
     const bits = [fmtDuration(r.duration_s), `reached ${stage(r.furthest_step)}`, `${fmtNum(r.turns)} turn${r.turns === 1 ? "" : "s"}`];
+    const cols = [shortCallId(r.call_id), r.model || null, r.type || null].filter(Boolean);
     const reason = r.escalation_reason;
     const a = el("a", {
       class: "call-row", href: `#/calls/${r.call_id}`, "aria-current": r.call_id === selectedId ? "true" : null,
@@ -48,6 +49,7 @@ export function renderCallsList(root, rows, { selectedId = null, nowMs = Date.no
       el("span", { class: "muted", text: relTime(r.started_at, nowMs) }),
       outcomePill(r.outcome)),
     el("span", { class: "call-row-meta", text: bits.join(" · ") }),
+    el("span", { class: "call-row-cols muted", text: cols.join(" · ") }),
     reason ? el("span", { class: "call-row-reason", text: `${EMERGENCY_REASONS.has(reason) ? "⚠ " : ""}${REASON_LABELS[reason] || reason}` }) : null,
     (r.flags || []).length ? el("span", { class: "call-row-flags" }, (r.flags || []).map(flagChip)) : null);
     root.append(el("li", {}, a));
@@ -252,4 +254,19 @@ export function renderCallDetail(root, d, content, { tab = "transcripts" } = {})
 
 export function renderCallMessage(root, text, { error = false } = {}) {
   root.replaceChildren(el("p", { class: error ? "error" : "empty", text }));
+}
+
+/** The strip above the calls list: cost and latency, then the transcriber / model / voice cards. */
+export function renderAssistantStrip(root, a) {
+  if (!a) { root.replaceChildren(); return; }
+  const card = (c) => el("div", { class: "tile" }, el("p", { class: "tile-label", text: c.label.toUpperCase() }),
+    el("p", { class: "tile-value", text: c.model || "—" }), el("p", { class: "tile-note", text: c.provider || "" }));
+  root.replaceChildren(
+    el("div", { class: "assistant-head" },
+      el("div", {}, el("p", { class: "tile-label", text: "Assistant" }), el("p", { class: "tile-value", text: a.name })),
+      el("div", {}, el("p", { class: "tile-label", text: "Cost" }),
+        el("p", { class: "tile-value", text: a.per_minute_cost_usd === null || a.per_minute_cost_usd === undefined ? "—" : `~${fmtUsd(a.per_minute_cost_usd, 2)} /min` }),
+        a.cost_complete ? null : el("p", { class: "tile-note", text: "partial: some rates not set" })),
+      el("div", {}, el("p", { class: "tile-label", text: "Latency" }), el("p", { class: "tile-value", text: fmtMs(a.avg_latency_ms) }))),
+    el("div", { class: "tiles" }, [a.transcriber, a.model, a.voice].map(card)));
 }

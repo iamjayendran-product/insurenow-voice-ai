@@ -166,7 +166,19 @@ function rows(calls) {
     final_step: c.outcome === "escalated" ? "ESCALATED" : STAGES[c.furthest], furthest_step: STAGES[c.furthest],
     escalation_reason: c.reason, turns: c.turns, events_dropped: 0,
     validation_failures: failureCount(c), max_latency_ms: c.lat.length ? Math.max(...c.lat) : null, flags: flagCodes(c),
+    ended_reason: c.outcome, type: "Web", model: "claude-sonnet-5-5",
   }));
+}
+
+/** Mock /metrics/assistant (the strip above the calls list). */
+export function mockAssistant(variant = "1", now = Date.now()) {
+  const all = variant === "empty" ? [] : makeCalls(variant, now);
+  const lat = all.flatMap((c) => c.lat);
+  return { name: "David", per_minute_cost_usd: all.length ? 0.29 : null, cost_complete: true,
+    avg_latency_ms: lat.length ? lat.reduce((a, b) => a + b, 0) / lat.length : null,
+    transcriber: { label: "Transcriber", provider: "Deepgram", model: "nova-3" },
+    model: { label: "Model", provider: "Anthropic", model: "claude-sonnet-5-5" },
+    voice: { label: "Voice", provider: "Cartesia", model: "sonic-3" } };
 }
 
 function evals(variant, now) {
@@ -204,7 +216,7 @@ export function mockBundle(variant, range = "24h", now = Date.now()) {
   const all = variant === "empty" ? [] : makeCalls(variant, now);
   const calls = all.filter((c) => c.startedMs >= sinceMs);
   return { summary: summarise(calls, sinceMs, now), funnel: funnel(calls), latency: latency(calls, sinceMs, now),
-    calls: rows(calls).slice(0, 200), evals: evals(variant, now) };
+    calls: rows(calls).slice(0, 200), evals: evals(variant, now), assistant: variant === "empty" ? null : mockAssistant(variant, now) };
 }
 
 /** Mock /content for one call. Includes markup on purpose: it must be shown as text. */

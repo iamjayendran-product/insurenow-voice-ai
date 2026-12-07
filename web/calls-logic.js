@@ -54,10 +54,18 @@ export const OUTCOME_LABELS = { completed: "Completed", escalated: "Escalated", 
 const matches = (row, key) => (key === "all" ? true : key === "flagged" ? (row.flags || []).length > 0 : row.outcome === key);
 
 /** Rows passing the outcome chip and the call-id search box. Order is kept. */
-export function filterCalls(rows, { outcome = "all", query = "" } = {}) {
+export function filterCalls(rows, { outcome = "all", query = "", type = "all" } = {}) {
   const q = String(query || "").trim().toLowerCase();
   return (Array.isArray(rows) ? rows : []).filter((r) => matches(r, outcome)
+    && (type === "all" || r.type === type)
     && (!q || String(r.call_id || "").toLowerCase().includes(q)));
+}
+
+/** "call_0123456789ab" -> "0123...89ab", the way Vapi shortens ids; anything else is shown as is. */
+export function shortCallId(id) {
+  if (!id) return "—";
+  const m = /^call_([0-9a-f]{4})[0-9a-f]{4}([0-9a-f]{4})$/.exec(String(id));
+  return m ? `${m[1]}...${m[2]}` : String(id);
 }
 
 /** Count per filter chip, over ALL rows (so a chip never reads 0 just because another is active). */

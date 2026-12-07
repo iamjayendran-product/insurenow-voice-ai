@@ -96,12 +96,15 @@
     </div>
 
     <div id="view-calls" hidden>
+      <section id="assistant-strip" class="panel assistant-strip" aria-label="Assistant"></section>
       <div id="calls-layout" class="calls-layout">
         <section class="panel calls-list-panel" aria-labelledby="cl-h">
           <h2 id="cl-h">Calls</h2>
           <div id="call-filters" class="chips" role="group" aria-label="Filter calls by outcome"></div>
           <label class="sr-only" for="call-search">Search by call ID</label>
           <input id="call-search" type="search" placeholder="Search call ID" autocomplete="off" maxlength="40">
+          <label class="sr-only" for="call-type">Call type</label>
+          <select id="call-type"><option value="all">All call types</option><option value="Web">Web</option></select>
           <ul id="call-list" class="call-list" aria-label="Calls, newest first"></ul>
         </section>
         <section class="panel call-detail-panel" aria-labelledby="cd-hint">

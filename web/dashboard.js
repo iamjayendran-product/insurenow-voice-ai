@@ -6,7 +6,7 @@
 // No data is logged and nothing is stored in the browser.
 import { renderDashboard } from "./dashboard-render.js";
 import { OUTCOME_FILTERS, countByFilter, filterCalls, parseRoute } from "./calls-logic.js";
-import { renderCallDetail, renderCallMessage, renderCallsList } from "./call-detail.js";
+import { renderAssistantStrip, renderCallDetail, renderCallMessage, renderCallsList } from "./call-detail.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -38,7 +38,8 @@ async function loadLive(since) {
     getJson(`/metrics/summary?${q}`), getJson(`/metrics/funnel?${q}`), getJson(`/metrics/latency?${q}`),
     getJson(`/metrics/calls?${q}&limit=200`), getJson("/evals/summary"),
   ]);
-  return { summary, funnel, latency, calls, evals };
+  const assistant = await getJson("/metrics/assistant").catch(() => null);   // the strip is optional
+  return { summary, funnel, latency, calls, evals, assistant };
 }
 
 const liveDetail = (callId) => getJson(`/metrics/calls/${encodeURIComponent(callId)}`);
@@ -55,7 +56,7 @@ async function source() {
 // ---- Calls view state -----------------------------------------------------------------------
 
 let route = parseRoute(location.hash);
-const filters = { outcome: "all", query: "" };
+const filters = { outcome: "all", query: "", type: "all" };
 let allCalls = [];
 let detailSig = null;      // JSON of the detail on screen, so a refresh only redraws when it changed
 let detailId = null;
@@ -64,6 +65,7 @@ let detailSeq = 0;
 const layout = $("calls-layout");
 const chipsEl = $("call-filters");
 const searchEl = $("call-search");
+const typeEl = $("call-type");
 const detailEl = $("call-detail");
 
 function buildChips() {
@@ -133,6 +135,7 @@ window.addEventListener("hashchange", () => {
   if (changed && next.callId) detailEl.scrollIntoView({ block: "start" });
 });
 searchEl.addEventListener("input", () => { filters.query = searchEl.value; renderList(); });
+typeEl.addEventListener("change", () => { filters.type = typeEl.value; renderList(); });
 
 // ---- refresh loop -------------------------------------------------------------------------------
 
@@ -151,6 +154,7 @@ async function refresh(force = false) {
     const bundle = await src.load(since);
     if (mine !== seq) return;      // a newer request (e.g. range change) started: drop this one
     allCalls = Array.isArray(bundle.calls) ? bundle.calls : [];
+    renderAssistantStrip($("assistant-strip"), bundle.assistant || null);
     renderDashboard(dom, { ...bundle, calls: allCalls.slice(0, RECENT_ROWS) },
       { cache, mock: !!mockMode, range: since });
     if (route.view === "calls") { renderList(); showDetail(); } else $("calls-count").textContent = allCalls.length ? String(allCalls.length) : "";
