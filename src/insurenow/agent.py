@@ -54,9 +54,8 @@ SUPPORTED_STT = ("deepgram",)
 SUPPORTED_TTS = ("cartesia",)
 
 GREETING = (
-    "Hello, this is David, InsureNow's AI assistant. "
-    "I will take the details of your motor claim. "
-    "This call is processed only to register your claim, and no audio recording is stored. "
+    "Hello, this is David, InsureNow's AI assistant, here for your motor claim. "
+    "This call is only to register your claim: the conversation text is saved, and no audio recording is stored. "
     "First, is anyone injured or in danger right now?"
 )
 
@@ -295,7 +294,7 @@ def _first_e2e_latency(items: Any) -> tuple[float | None, bool]:
     return None, bool(replies)
 
 
-def attach_session_telemetry(session: Any, flow: ClaimFlow, *, model: str | None) -> None:
+def attach_session_telemetry(session: Any, flow: ClaimFlow, *, model: str | None, content: Any = None) -> None:
     """Subscribe to the livekit-agents 1.8.11 session events that feed telemetry.
 
     - "metrics_collected" (MetricsCollectedEvent.metrics: EOU/LLM/TTS/STT metrics)
@@ -308,6 +307,7 @@ def attach_session_telemetry(session: Any, flow: ClaimFlow, *, model: str | None
       component sum (see telemetry.py).
     - "user_input_transcribed" (transcript, is_final) -> danger_signal on final
       transcripts that mention injury or danger. The text is never stored or logged.
+    - "conversation_item_added" -> transcript / tool-call rows via `content` (never events).
     - "close" (CloseEvent) -> call_ended (once; the worker's shutdown hook is a backstop).
     Handlers never raise into the session.
     """
@@ -346,6 +346,25 @@ def attach_session_telemetry(session: Any, flow: ClaimFlow, *, model: str | None
         except Exception as e:  # noqa: BLE001
             logger.warning("transcript telemetry failed: %s", type(e).__name__)
 
+    def on_item(ev: Any) -> None:
+        if content is None:
+            return
+        try:
+            item = ev.item
+            kind = getattr(item, "type", None)
+            if kind == "message":
+                text = item.text_content
+                if text:
+                    content.message(item.role, "message", text)
+            elif kind == "function_call":
+                content.message("assistant", "tool_call", item.name,
+                                {"arguments": item.arguments, "call_id": item.call_id})
+            elif kind == "function_call_output":
+                content.message("tool", "tool_result", item.output,
+                                {"name": item.name, "call_id": item.call_id, "is_error": item.is_error})
+        except Exception as e:  # noqa: BLE001
+            logger.warning("content telemetry failed: %s", type(e).__name__)
+
     def on_close(_ev: Any) -> None:
         try:
             flow.end_call()
@@ -355,6 +374,7 @@ def attach_session_telemetry(session: Any, flow: ClaimFlow, *, model: str | None
     session.on("metrics_collected", on_metrics)
     session.on("speech_created", on_speech_created)
     session.on("user_input_transcribed", on_transcript)
+    session.on("conversation_item_added", on_item)
     session.on("close", on_close)
 
 

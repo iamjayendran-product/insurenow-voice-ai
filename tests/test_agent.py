@@ -536,3 +536,45 @@ def test_request_callback_reason_is_a_closed_enum(agent):
     schema = utils.build_strict_openai_schema(agent.request_callback)
     enum = set(schema["function"]["parameters"]["properties"]["reason"]["enum"])
     assert enum <= ESCALATION_REASONS and {"caller_request", "distressed", "other"} <= enum
+
+
+class _FakeContent:
+    def __init__(self):
+        self.rows = []
+
+    def message(self, role, kind, text, data=None):
+        self.rows.append((role, kind, text, data))
+
+
+def test_conversation_items_are_recorded_as_content(tele):
+    from types import SimpleNamespace
+
+    from livekit.agents.llm import ChatMessage, FunctionCall, FunctionCallOutput
+
+    from insurenow.agent import attach_session_telemetry
+
+    flow, sink = tele
+    content = _FakeContent()
+    session = FakeSession()
+    attach_session_telemetry(session, flow, model="m", content=content)
+    session.fire("conversation_item_added", SimpleNamespace(item=ChatMessage(role="user", content=["my plate is MH12AB1234"])))
+    session.fire("conversation_item_added", SimpleNamespace(item=ChatMessage(role="assistant", content=["Got it."])))
+    session.fire("conversation_item_added", SimpleNamespace(item=FunctionCall(call_id="c1", name="record_field", arguments='{"field": "x"}')))
+    session.fire("conversation_item_added", SimpleNamespace(item=FunctionCallOutput(call_id="c1", name="record_field", output="ok", is_error=False)))
+    session.fire("conversation_item_added", SimpleNamespace(item=SimpleNamespace(type="agent_handoff")))
+    session.fire("conversation_item_added", SimpleNamespace())  # malformed: ignored
+    assert content.rows == [
+        ("user", "message", "my plate is MH12AB1234", None),
+        ("assistant", "message", "Got it.", None),
+        ("assistant", "tool_call", "record_field", {"arguments": '{"field": "x"}', "call_id": "c1"}),
+        ("tool", "tool_result", "ok", {"name": "record_field", "call_id": "c1", "is_error": False}),
+    ]
+    assert "MH12AB1234" not in repr([e.to_dict() for e in sink.events])  # never into events
+
+
+def test_greeting_discloses_text_is_saved_but_no_audio():
+    from insurenow.agent import GREETING
+
+    low = GREETING.lower()
+    assert "conversation" in low and ("saved" in low or "stored" in low)
+    assert "no audio recording" in low

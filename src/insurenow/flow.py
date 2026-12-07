@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass, fields
 from datetime import date, datetime
 from enum import Enum
-from typing import Callable
+from typing import Any, Callable
 
 from insurenow import telemetry as tm
 from insurenow.claim import FIR_LOSS_TYPES, CallbackRequest, ClaimDraft, LossType, Policy
@@ -288,7 +288,9 @@ class ClaimFlow:
         sink: EventSink | None = None,
         call_id: str | None = None,
         clock: Clock = utcnow,
+        content: Any = None,
     ):
+        self._content = content
         self._store = store
         self._today = today
         self.draft = ClaimDraft()
@@ -474,6 +476,11 @@ class ClaimFlow:
         if field != "policy_number":  # the policy handler stores via _set_policy
             self._store_field(field, outcome.stored)
         self.emit_event(tm.FIELD_RECORDED, field=field, data={"ok": True})
+        if self._content is not None:
+            try:
+                self._content.field(field, text)  # the caller's own words; kept out of events
+            except Exception:  # noqa: BLE001 - content capture never breaks the call (and flow never logs)
+                pass
         if field == "injuries" and outcome.stored is True:
             self._escalate("injury")
         return self._result(True, field, outcome.shown, outcome.note)

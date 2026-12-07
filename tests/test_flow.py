@@ -689,3 +689,21 @@ def test_emergency_escalation_hint_leads_with_112_108(flow, reason):
     flow._escalate(reason)
     hint = flow.next_prompt_hint()
     assert hint.startswith("First advise calling 112") and "108" in hint
+
+
+class _Content:
+    def __init__(self):
+        self.fields = []
+
+    def field(self, field, value):
+        self.fields.append((field, value))
+
+
+def test_flow_record_sends_raw_value_to_content_on_success_only(store):
+    content = _Content()
+    f = ClaimFlow(store, TODAY, content=content)
+    f.mark_consent_given()
+    assert f.record("injuries", "no").ok
+    assert not f.record("caller_phone", "12").ok
+    f.correct("injuries", "no one is hurt")
+    assert content.fields == [("injuries", "no"), ("injuries", "no one is hurt")]

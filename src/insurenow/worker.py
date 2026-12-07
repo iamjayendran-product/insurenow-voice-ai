@@ -31,6 +31,7 @@ from insurenow.agent import (  # noqa: E402
     load_vad,
 )
 from insurenow.config import load_settings  # noqa: E402
+from insurenow.content import ContentRecorder  # noqa: E402
 from insurenow.flow import ClaimFlow  # noqa: E402
 from insurenow.store import SqliteClaimStore, seed_policies  # noqa: E402
 from insurenow.telemetry import CompositeSink, JsonLogSink, SqliteEventSink, new_call_id  # noqa: E402
@@ -69,7 +70,9 @@ async def entrypoint(ctx: JobContext) -> None:
     # SqliteEventSink writes from its own thread, so a locked DB never stalls audio.
     event_writer = SqliteEventSink(store)
     sink = CompositeSink(event_writer, JsonLogSink())
-    flow = ClaimFlow(store, date.today(), sink=sink, call_id=new_call_id())
+    call_id = new_call_id()
+    content = ContentRecorder(store, call_id, enabled=settings.record_calls)
+    flow = ClaimFlow(store, date.today(), sink=sink, call_id=call_id, content=content)
 
     # One callback: shutdown callbacks run concurrently, and call_ended must be
     # written before the store closes. end_call is idempotent (session "close"
@@ -77,6 +80,7 @@ async def entrypoint(ctx: JobContext) -> None:
     async def _shutdown() -> None:
         flow.end_call()
         await asyncio.to_thread(event_writer.close, 5.0)
+        await asyncio.to_thread(content.close, 5.0)
         store.close()
 
     ctx.add_shutdown_callback(_shutdown)
@@ -84,7 +88,7 @@ async def entrypoint(ctx: JobContext) -> None:
 
     vad = ctx.proc.userdata.get("vad")
     session = build_session(settings, **({"vad": vad} if vad is not None else {}))
-    attach_session_telemetry(session, flow, model=settings.llm_model)
+    attach_session_telemetry(session, flow, model=settings.llm_model, content=content)
     flow.start_call(model=settings.llm_model)
     await session.start(agent=agent, room=ctx.room)
 
