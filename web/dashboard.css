@@ -266,7 +266,7 @@
 }
 
 /* ---- call detail: tabs, chat, messages ---- */
-.cd-tabs { display: flex; gap: .25rem; overflow-x: auto; border-bottom: 1px solid var(--border); margin: 0 0 .5rem; padding-bottom: 0; }
+.cd-tabs { display: flex; flex-wrap: wrap; gap: .25rem; border-bottom: 1px solid var(--border); margin: 0 0 .5rem; padding-bottom: 0; }
 .cd-tab { padding: .55rem .85rem; border-radius: 10px 10px 0 0; color: var(--ink-2); font-weight: 600; font-size: .9rem;
   text-decoration: none; white-space: nowrap; border-bottom: 2px solid transparent; }
 .cd-tab:hover { color: var(--text); background: var(--inset); }
