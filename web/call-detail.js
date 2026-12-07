@@ -8,6 +8,7 @@ import {
   EVENT_GROUPS, OUTCOME_LABELS, codeLabel, fieldLabel, fieldSummary, filterEvents, flagMeta, fmtOffset, stepSegments,
   turnBars,
 } from "./calls-logic.js";
+import { messagesTab, note, renderTabBar, section, structuredTab, table, tile, transcriptTab } from "./call-tabs.js";
 
 const stage = (s) => STAGE_LABELS[s] || s || "—";
 const clock = (iso) => {
@@ -54,35 +55,27 @@ export function renderCallsList(root, rows, { selectedId = null, nowMs = Date.no
 
 // ---- detail -----------------------------------------------------------------------------
 
-const section = (title, ...body) => el("section", { class: "cd-section" }, el("h3", { text: title }), ...body);
-const note = (text) => el("p", { class: "note", text });
-
-function tile(label, value, sub) {
-  return el("div", { class: "tile" }, el("p", { class: "tile-label", text: label }), el("p", { class: "tile-value", text: value }),
-    sub ? el("p", { class: "tile-note", text: sub }) : null);
-}
-
-function table(caption, headers, rows) {
-  const t = el("table", { class: "data-table" }, el("caption", { class: "sr-only", text: caption }));
-  t.append(el("thead", {}, el("tr", {}, headers.map((h) => el("th", { scope: "col", text: h })))));
-  t.append(el("tbody", {}, rows.map((r) => el("tr", {}, r.map((c) => el("td", {}, c))))));
-  return el("div", { class: "table-wrap" }, t);
-}
+const reasonLabel = (r) => `${EMERGENCY_REASONS.has(r) ? "⚠ " : ""}${REASON_LABELS[r] || r}`;
+const ENDED_TEXT = { completed: "Claim submitted", escalated: "Escalated to a callback", abandoned: "Caller hung up", in_progress: "Still running" };
 
 function header(d) {
+  const when = new Date(d.started_at);
+  const title = Number.isFinite(when.getTime())
+    ? `${when.toLocaleDateString([], { day: "2-digit", month: "2-digit", year: "numeric" })} ${when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })} webCall`
+    : "webCall";
   const ref = d.claim_reference ? `Claim ${d.claim_reference}` : d.callback_id ? `Callback ${d.callback_id}` : null;
+  const cost = d.stats.est_cost_usd;
   const meta = [
-    ["Started", `${dayTime(d.started_at)} (${relTime(d.started_at)})`],
+    ["Call ID", d.call_id],
+    ["Assistant", `David${d.model ? ` · ${d.model}` : ""}`],
+    ["Ended", `${ENDED_TEXT[d.outcome] || d.outcome}${d.escalation_reason ? ` (${reasonLabel(d.escalation_reason)})` : ""}`],
     ["Duration", d.ended_at ? fmtDuration(d.duration_s) : `${fmtDuration(d.duration_s)} so far`],
-    ["Reached", stage(d.furthest_step)],
-    ["Model", d.model || "—"],
+    ["Cost", cost === null || cost === undefined ? "—" : `${fmtUsd(cost)}${d.stats.est_cost_complete ? "" : " (partial)"}`],
     ref ? ["Result", ref] : null,
-    d.escalation_reason ? ["Escalation", `${EMERGENCY_REASONS.has(d.escalation_reason) ? "⚠ " : ""}${REASON_LABELS[d.escalation_reason] || d.escalation_reason}`] : null,
   ].filter(Boolean);
   return el("header", { class: "cd-head" },
     el("a", { class: "back-btn", href: "#/calls", text: "← All calls" }),
-    el("div", { class: "cd-title" }, el("h2", { text: "Call details" }), outcomePill(d.outcome)),
-    el("p", { class: "cd-id muted", text: d.call_id }),
+    el("div", { class: "cd-title" }, el("h2", { text: title }), outcomePill(d.outcome)),
     el("dl", { class: "cd-meta" }, meta.map(([k, v]) => el("div", {}, el("dt", { text: k }), el("dd", { text: v })))));
 }
 
@@ -227,9 +220,32 @@ function eventLog(d) {
     el("div", { class: "table-wrap" }, list));
 }
 
-/** Full detail for one call payload (GET /metrics/calls/{id}). */
-export function renderCallDetail(root, d) {
-  root.replaceChildren(header(d), flags(d), tiles(d), journey(d), fields(d), latency(d), safety(d), usage(d), eventLog(d));
+function analysisTab(d) {
+  const success = !!d.claim_reference;
+  return el("div", { class: "cd-analysis" },
+    section("Analysis",
+      el("p", { class: success ? "cd-clear" : "cd-nosuccess", text: success
+        ? `✓ Successful: the claim was submitted (${d.claim_reference}).`
+        : `✕ Not successful: ${ENDED_TEXT[d.outcome] || d.outcome}${d.escalation_reason ? ` (${reasonLabel(d.escalation_reason)})` : ""}.` }),
+      flags(d), tiles(d)),
+    journey(d), fields(d), safety(d));
+}
+
+const TAB_BODY = {
+  transcripts: (d, c) => transcriptTab(c),
+  logs: (d) => eventLog(d),
+  analysis: (d) => analysisTab(d),
+  structured: (d, c) => structuredTab(d, c),
+  messages: (d, c) => messagesTab(c),
+  cost: (d) => usage(d),
+  latency: (d) => latency(d),
+};
+
+/** Full detail for one call: `d` is GET /metrics/calls/{id}, `content` is /content (or null when it
+ *  could not be loaded), `tab` one of TABS. */
+export function renderCallDetail(root, d, content, { tab = "transcripts" } = {}) {
+  const body = (TAB_BODY[tab] || TAB_BODY.transcripts)(d, content);
+  root.replaceChildren(header(d), renderTabBar(d.call_id, tab), el("div", { class: "cd-tabpanel", role: "tabpanel" }, body));
 }
 
 export function renderCallMessage(root, text, { error = false } = {}) {

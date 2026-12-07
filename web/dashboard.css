@@ -264,3 +264,23 @@
   .turn-row { grid-template-columns: minmax(0, 1fr) 6rem; }
   .turn-row .turn-label { grid-column: 1 / -1; }
 }
+
+/* ---- call detail: tabs, chat, messages ---- */
+.cd-tabs { display: flex; gap: .25rem; overflow-x: auto; border-bottom: 1px solid var(--border); margin: 0 0 .5rem; padding-bottom: 0; }
+.cd-tab { padding: .55rem .85rem; border-radius: 10px 10px 0 0; color: var(--ink-2); font-weight: 600; font-size: .9rem;
+  text-decoration: none; white-space: nowrap; border-bottom: 2px solid transparent; }
+.cd-tab:hover { color: var(--text); background: var(--inset); }
+.cd-tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
+.cd-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cd-tabpanel > .cd-section:first-child, .cd-tabpanel > .cd-analysis > .cd-section:first-child { margin-top: .5rem; border-top: 0; padding-top: 0; }
+.cd-nosuccess { padding: .65rem .85rem; border-radius: 16px; border: 1px solid var(--border); margin: 0 0 1rem; font-weight: 600; }
+.chat, .msgs { list-style: none; margin: 0; padding: 0; display: grid; gap: .65rem; }
+.bubble { max-width: 85%; padding: .6rem .85rem; border-radius: 16px; background: var(--inset); border: 1px solid var(--border); }
+.bubble-user { justify-self: end; background: var(--surface); }
+.bubble-assistant { justify-self: start; }
+.bubble-who { font-size: .78rem; display: block; margin-bottom: .2rem; }
+.bubble-text, .msg-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg { padding: .55rem .8rem; border: 1px solid var(--border); border-radius: 12px; background: var(--inset); }
+.msg-head { font-size: .78rem; text-transform: capitalize; display: block; margin-bottom: .2rem; }
+.msg-tool_call, .msg-tool_result { border-style: dashed; }
+.mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .85rem; }

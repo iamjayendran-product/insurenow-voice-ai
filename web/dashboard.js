@@ -42,12 +42,14 @@ async function loadLive(since) {
 }
 
 const liveDetail = (callId) => getJson(`/metrics/calls/${encodeURIComponent(callId)}`);
+const liveContent = (callId) => getJson(`/metrics/calls/${encodeURIComponent(callId)}/content`);
 
 let mock = null;
 async function source() {
-  if (!mockMode) return { load: loadLive, detail: liveDetail };
+  if (!mockMode) return { load: loadLive, detail: liveDetail, content: liveContent };
   if (!mock) mock = await import("./dashboard-mock.js");
-  return { load: async (since) => mock.mockBundle(mockMode, since), detail: async (id) => mock.mockDetail(id, mockMode) };
+  return { load: async (since) => mock.mockBundle(mockMode, since), detail: async (id) => mock.mockDetail(id, mockMode),
+    content: async (id) => mock.mockContent(id, mockMode) };
 }
 
 // ---- Calls view state -----------------------------------------------------------------------
@@ -99,12 +101,13 @@ async function showDetail(force = false) {
   detailId = id;
   try {
     const src = await source();
-    const d = await src.detail(id);
+    // The content is what the caller said; if it cannot be loaded the other tabs still work.
+    const [d, content] = await Promise.all([src.detail(id), src.content(id).catch(() => null)]);
     if (mine !== detailSeq) return;                 // another call was picked meanwhile
-    const sig = JSON.stringify(d);
+    const sig = JSON.stringify([d, content, route.tab]);
     if (!force && sig === detailSig) return;        // unchanged: keep scroll position and open sections
     detailSig = sig;
-    renderCallDetail(detailEl, d);
+    renderCallDetail(detailEl, d, content, { tab: route.tab });
   } catch {
     if (mine !== detailSeq) return;
     detailSig = null;

@@ -207,6 +207,24 @@ export function mockBundle(variant, range = "24h", now = Date.now()) {
     calls: rows(calls).slice(0, 200), evals: evals(variant, now) };
 }
 
+/** Mock /content for one call. Includes markup on purpose: it must be shown as text. */
+export function mockContent(callId, variant = "1", now = Date.now()) {
+  const d = mockDetail(callId, variant, now);
+  const at = (i) => +(Math.min(d.duration_s, 2 + i * 6)).toFixed(3);
+  const lines = [
+    ["assistant", "Hello, this is David, InsureNow's AI assistant, here for your motor claim. First, is anyone injured or in danger right now?"],
+    ["user", "No, nobody is hurt. My car was hit while parked, the bumper says <b>damaged</b>."],
+    ["assistant", "I'm glad everyone is safe. Could you tell me your policy number?"],
+    ["user", "It's IN-AUTO-1001."],
+  ];
+  const messages = lines.map(([role, text], i) => ({ index: i, t_offset_s: at(i), role, kind: "message", text, data: {} }));
+  messages.splice(3, 0, { index: 3, t_offset_s: at(3), role: "assistant", kind: "tool_call", text: "record_field",
+    data: { arguments: "{\"field\": \"injuries\", \"value\": \"no\"}", call_id: "toolu_mock" } });
+  messages.forEach((m, i) => { m.index = i; });
+  const fields = d.fields.filter((f) => f.status === "recorded").map((f) => ({ field: f.field, value: `mock ${f.field}`, t_offset_s: f.first_s }));
+  return { call_id: callId, recorded: true, messages, fields };
+}
+
 /** A plausible event timeline for one mock call. */
 export function mockTimeline(callId) {
   const steps = ["CONSENT", "SAFETY", "POLICY", "LOSS"];

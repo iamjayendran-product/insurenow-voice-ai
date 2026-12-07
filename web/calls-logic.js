@@ -3,16 +3,41 @@
 
 const CALL_ID_RE = /^call_[0-9a-f]{12}$/;
 
-/** "#/calls/call_abc..." -> {view: "calls", callId}; anything else is the overview. */
+export const TABS = [
+  { key: "transcripts", label: "Transcripts" }, { key: "logs", label: "Logs" }, { key: "analysis", label: "Analysis" },
+  { key: "structured", label: "Structured Outputs" }, { key: "messages", label: "Messages" },
+  { key: "cost", label: "Call Cost" }, { key: "latency", label: "Latency Summary" },
+];
+const TAB_KEYS = new Set(TABS.map((t) => t.key));
+export const DEFAULT_TAB = "transcripts";
+
+/** "#/calls/call_abc.../messages" -> {view: "calls", callId, tab}; anything else is the overview.
+ *  An unknown tab falls back to Transcripts, so a hand-edited URL never selects nothing. */
 export function parseRoute(hash) {
   const parts = String(hash || "").replace(/^#\/?/, "").split("/").filter(Boolean);
-  if (parts[0] === "calls") return { view: "calls", callId: CALL_ID_RE.test(parts[1] || "") ? parts[1] : null };
-  return { view: "overview", callId: null };
+  if (parts[0] === "calls") {
+    const callId = CALL_ID_RE.test(parts[1] || "") ? parts[1] : null;
+    return { view: "calls", callId, tab: callId && TAB_KEYS.has(parts[2]) ? parts[2] : DEFAULT_TAB };
+  }
+  return { view: "overview", callId: null, tab: DEFAULT_TAB };
 }
 
-export function routeHash(view, callId = null) {
-  if (view === "calls") return callId && CALL_ID_RE.test(callId) ? `#/calls/${callId}` : "#/calls";
+export function routeHash(view, callId = null, tab = DEFAULT_TAB) {
+  if (view === "calls") {
+    if (!callId || !CALL_ID_RE.test(callId)) return "#/calls";
+    return tab && tab !== DEFAULT_TAB && TAB_KEYS.has(tab) ? `#/calls/${callId}/${tab}` : `#/calls/${callId}`;
+  }
   return "#/overview";
+}
+
+/** Rows for Structured Outputs: field order and status from the call detail, the caller's latest
+ *  value from the content (later entries replace earlier ones); no value is null. */
+export function structuredRows(detailFields, contentFields) {
+  const latest = new Map();
+  for (const f of Array.isArray(contentFields) ? contentFields : []) latest.set(f.field, f.value);
+  return (Array.isArray(detailFields) ? detailFields : []).map((f) => ({
+    field: f.field, status: f.status, value: latest.has(f.field) ? latest.get(f.field) : null,
+  }));
 }
 
 export const OUTCOME_FILTERS = [

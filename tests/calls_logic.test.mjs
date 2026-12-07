@@ -1,19 +1,37 @@
 import assert from "node:assert/strict";
 import {
   OUTCOME_FILTERS, codeLabel, countByFilter, eventGroup, fieldSummary, filterCalls, filterEvents, flagMeta, fmtOffset,
-  parseRoute, routeHash, stepSegments, turnBars,
+  parseRoute, routeHash, stepSegments, turnBars, TABS, structuredRows,
 } from "../web/calls-logic.js";
-import { mockBundle, mockDetail } from "../web/dashboard-mock.js";
+import { mockBundle, mockContent, mockDetail } from "../web/dashboard-mock.js";
 
 // routing: only a well-formed call id selects a call; anything else falls back safely
 const ID = "call_0123456789ab";
-assert.deepEqual(parseRoute(`#/calls/${ID}`), { view: "calls", callId: ID });
-assert.deepEqual(parseRoute("#/calls"), { view: "calls", callId: null });
-assert.deepEqual(parseRoute("#/calls/call_XYZ"), { view: "calls", callId: null });
-assert.deepEqual(parseRoute("#/calls/<script>"), { view: "calls", callId: null });
-assert.deepEqual(parseRoute(""), { view: "overview", callId: null });
-assert.deepEqual(parseRoute("#/overview"), { view: "overview", callId: null });
-assert.deepEqual(parseRoute("#/nonsense/x"), { view: "overview", callId: null });
+assert.deepEqual(parseRoute(`#/calls/${ID}`), { view: "calls", callId: ID, tab: "transcripts" });
+assert.deepEqual(parseRoute("#/calls"), { view: "calls", callId: null, tab: "transcripts" });
+assert.deepEqual(parseRoute("#/calls/call_XYZ"), { view: "calls", callId: null, tab: "transcripts" });
+assert.deepEqual(parseRoute("#/calls/<script>"), { view: "calls", callId: null, tab: "transcripts" });
+assert.deepEqual(parseRoute(""), { view: "overview", callId: null, tab: "transcripts" });
+assert.deepEqual(parseRoute("#/overview"), { view: "overview", callId: null, tab: "transcripts" });
+assert.deepEqual(parseRoute("#/nonsense/x"), { view: "overview", callId: null, tab: "transcripts" });
+
+// tabs: fixed order, in the URL so a refresh keeps the selected tab; unknown tabs fall back
+assert.deepEqual(TABS.map((t) => t.key), ["transcripts", "logs", "analysis", "structured", "messages", "cost", "latency"]);
+assert.deepEqual(TABS.map((t) => t.label), ["Transcripts", "Logs", "Analysis", "Structured Outputs", "Messages", "Call Cost", "Latency Summary"]);
+assert.equal(parseRoute(`#/calls/${ID}/messages`).tab, "messages");
+assert.equal(parseRoute(`#/calls/${ID}/latency`).tab, "latency");
+assert.equal(parseRoute(`#/calls/${ID}/<img>`).tab, "transcripts");
+assert.equal(routeHash("calls", ID, "cost"), `#/calls/${ID}/cost`);
+assert.equal(routeHash("calls", ID, "transcripts"), `#/calls/${ID}`);
+assert.equal(routeHash("calls", ID, "nope"), `#/calls/${ID}`);
+
+// structured outputs: field order from the detail, latest recorded value wins, missing = no value
+const sr = structuredRows(
+  [{ field: "caller_name", status: "recorded" }, { field: "caller_phone", status: "failed" }, { field: "loss_date", status: "not_captured" }],
+  [{ field: "caller_name", value: "Raj" }, { field: "caller_name", value: "Rajesh" }, { field: "caller_phone", value: "98" }]);
+assert.deepEqual(sr.map((r) => [r.field, r.value, r.status]),
+  [["caller_name", "Rajesh", "recorded"], ["caller_phone", "98", "failed"], ["loss_date", null, "not_captured"]]);
+assert.deepEqual(structuredRows([], null), []);
 assert.equal(routeHash("calls", ID), `#/calls/${ID}`);
 assert.equal(routeHash("calls", "bad"), "#/calls");
 assert.equal(routeHash("overview"), "#/overview");
@@ -105,4 +123,10 @@ for (const variant of ["1", "fail"]) {
   }
 }
 assert.throws(() => mockDetail("call_ffffffffffff", "1", now));
+
+// mock content: same shape as /content, and it carries text a renderer must show literally
+const mc = mockContent(mockBundle("1", "24h", now).calls[0].call_id, "1", now);
+assert.ok(mc.recorded && mc.messages.length >= 4 && Array.isArray(mc.fields));
+assert.ok(mc.messages.every((m) => ["user", "assistant", "tool"].includes(m.role) && typeof m.text === "string"));
+assert.ok(mc.messages.some((m) => m.text.includes("<b>")), "mock includes markup that must render as text");
 console.log("ok");
