@@ -632,3 +632,62 @@ def test_validation_codes_cover_flow():
 ])
 def test_failure_code(text, code):
     assert dash.failure_code(text) == code
+
+
+# ---- call content (/metrics/calls/{id}/content) ------------------------------------------------
+
+
+def _add_content(store, cid=HAPPY):
+    t0 = NOW - timedelta(hours=3)
+    store.add_message(cid, tm.format_ts(t0 + timedelta(seconds=3)), "user", "message", "my number is 9876543210")
+    store.add_message(cid, tm.format_ts(t0 + timedelta(seconds=5)), "assistant", "message", "Thanks, <b>noted</b>.")
+    store.add_message(cid, tm.format_ts(t0 + timedelta(seconds=6)), "assistant", "tool_call", "record_field",
+                      {"arguments": '{"field": "caller_phone"}', "call_id": "c1"})
+    store.add_field_value(cid, tm.format_ts(t0 + timedelta(seconds=7)), "caller_phone", "9876543210")
+
+
+def test_content_returns_messages_and_fields(client, seeded):
+    _add_content(seeded)
+    r = client.get(f"/metrics/calls/{HAPPY}/content")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["call_id"] == HAPPY and body["recorded"] is True
+    assert [m["role"] for m in body["messages"]] == ["user", "assistant", "assistant"]
+    assert body["messages"][0]["text"] == "my number is 9876543210"
+    assert body["messages"][1]["text"] == "Thanks, <b>noted</b>."  # raw text; the UI renders it as text
+    assert body["messages"][2]["kind"] == "tool_call" and body["messages"][2]["data"]["call_id"] == "c1"
+    assert [m["index"] for m in body["messages"]] == [0, 1, 2]
+    assert all(isinstance(m["t_offset_s"], (int, float)) for m in body["messages"])
+    assert body["fields"][0]["field"] == "caller_phone" and body["fields"][0]["value"] == "9876543210"
+
+
+def test_content_not_recorded_flag(client):
+    body = client.get(f"/metrics/calls/{HAPPY}/content").json()
+    assert body["recorded"] is False and body["messages"] == [] and body["fields"] == []
+
+
+def test_content_unknown_call_404(client):
+    assert client.get("/metrics/calls/call_00000000dead/content").status_code == 404
+
+
+def test_content_bad_id_422(client):
+    assert client.get("/metrics/calls/not-an-id/content").status_code == 422
+
+
+def test_content_never_leaks_into_other_endpoints(client, seeded):
+    _add_content(seeded)
+    for path in ("/metrics/summary", "/metrics/funnel", "/metrics/calls", f"/metrics/calls/{HAPPY}",
+                 f"/metrics/calls/{HAPPY}/events"):
+        assert "9876543210" not in client.get(path, params={"since": "7d"}).text, path
+    assert not [e for e in seeded.list_events() if "noted" in json.dumps(e)]
+
+
+def test_calls_list_has_ended_reason_type_model_and_id_filter(client):
+    rows = client.get("/metrics/calls", params={"since": "7d", "limit": 50}).json()
+    by = {r["call_id"]: r for r in rows}
+    assert by[HAPPY]["ended_reason"] == "completed" and by[INJURY]["ended_reason"] == "escalated"
+    assert by[LIVE]["ended_reason"] == "in_progress"
+    assert all(r["type"] == "Web" and r["model"] == "claude-test" for r in rows)
+    part = client.get("/metrics/calls", params={"since": "7d", "call_id": HAPPY[-6:]}).json()
+    assert [r["call_id"] for r in part] == [HAPPY]
+    assert client.get("/metrics/calls", params={"since": "7d", "call_id": "x" * 5}).json() == []

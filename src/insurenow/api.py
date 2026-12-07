@@ -155,7 +155,7 @@ def create_app(
             return _bad(e)
         try:
             rows, _ = dash.read_events(store, since)
-            return JSONResponse(dash.calls_payload(rows, since, limit))
+            return JSONResponse(dash.calls_payload(rows, since, limit, request.query_params.get("call_id")))
         except Exception:
             return _unavailable()
 
@@ -167,6 +167,21 @@ def create_app(
             return _bad(e)
         try:
             payload = dash.call_detail_payload(cid, store.list_events(call_id=cid), rates)
+        except Exception:
+            return _unavailable()
+        if payload is None:
+            return JSONResponse({"detail": "Unknown call"}, status_code=404)
+        return JSONResponse(payload)
+
+    @app.get("/metrics/calls/{call_id}/content")
+    def metrics_call_content(call_id: str):
+        try:
+            cid = dash.parse_call_id(call_id)
+        except dash.BadParam as e:
+            return _bad(e)
+        try:
+            payload = dash.content_payload(cid, store.list_events(call_id=cid),
+                                           store.list_messages(cid), store.list_field_values(cid))
         except Exception:
             return _unavailable()
         if payload is None:

@@ -47,6 +47,7 @@ MAX_RELATIVE = timedelta(days=400)
 MIN_BUCKET = timedelta(seconds=10)
 MAX_BUCKET = timedelta(days=31)
 
+MAX_CONTENT_CHARS = 4000
 CALL_ID_RE = re.compile(r"call_[0-9a-f]{12}")
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")
 _LABEL_RE = re.compile(r"[0-9A-Za-z._:/-]{1,64}")
@@ -311,8 +312,57 @@ def clean_call_row(row: m.CallRow) -> dict:
     return d
 
 
-def calls_payload(rows: Sequence[Mapping], since: datetime, limit: int) -> list[dict]:
-    return mask_pii_fields([clean_call_row(r) for r in m.recent_calls(rows, limit=limit, since=since)])
+_ENDED_REASON = {"completed": "completed", "escalated": "escalated", "abandoned": "abandoned",
+                 "in_progress": "in_progress"}
+
+
+def _call_models(rows: Sequence[Mapping]) -> dict[str, str]:
+    """call_id -> model label from the call's call_started event."""
+    out: dict[str, str] = {}
+    for r in rows:
+        if isinstance(r, Mapping) and r.get("type") == tm.CALL_STARTED and r.get("call_id") not in out:
+            model = (r.get("data") or {}).get("model") if isinstance(r.get("data"), Mapping) else None
+            if isinstance(model, str) and model:
+                out[r["call_id"]] = safe_label(model)
+    return out
+
+
+def calls_payload(rows: Sequence[Mapping], since: datetime, limit: int, call_id: str | None = None) -> list[dict]:
+    needle = (call_id or "").strip().lower()
+    found = m.recent_calls(rows, limit=limit if not needle else 100000, since=since)
+    if needle:
+        found = [r for r in found if needle in (r.call_id or "").lower()][:limit]
+    models = _call_models(rows)
+    out = []
+    for r in found:
+        d = clean_call_row(r)
+        d["ended_reason"] = _ENDED_REASON.get(d["outcome"], "in_progress")
+        d["type"] = "Web"
+        d["model"] = models.get(r.call_id)
+        out.append(d)
+    return mask_pii_fields(out)
+
+
+def content_payload(call_id: str, event_rows: Sequence[Mapping], messages: Sequence[Mapping],
+                    fields: Sequence[Mapping]) -> dict | None:
+    """What the caller and David said, and the claim values recorded. UNMASKED on purpose:
+    this is the one place call content is served. None if the call has no events."""
+    t0 = next((t for t in sorted(x for x in (_ts(r.get("ts")) for r in event_rows
+                                                if isinstance(r, Mapping)) if x is not None)), None)
+    if t0 is None:
+        return None
+
+    def off(ts: Any) -> float | None:
+        t = _ts(ts)
+        return round(max(0.0, (t - t0).total_seconds()), 3) if t is not None else None
+
+    msgs = [{"index": i, "t_offset_s": off(r.get("ts")), "role": str(r.get("role")), "kind": str(r.get("kind")),
+             "text": str(r.get("text"))[:MAX_CONTENT_CHARS],
+             "data": r.get("data") if isinstance(r.get("data"), Mapping) else {}}
+            for i, r in enumerate(messages)]
+    flds = [{"field": str(r.get("field")), "value": str(r.get("value"))[:MAX_CONTENT_CHARS],
+             "t_offset_s": off(r.get("ts"))} for r in fields]
+    return {"call_id": call_id, "recorded": bool(msgs), "messages": msgs, "fields": flds}
 
 
 def clean_event_data(data: Any) -> tuple[dict, int]:
