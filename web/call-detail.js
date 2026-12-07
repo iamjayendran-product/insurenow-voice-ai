@@ -16,10 +16,6 @@ const clock = (iso) => {
   const d = new Date(iso);
   return Number.isFinite(d.getTime()) ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—";
 };
-const dayTime = (iso) => {
-  const d = new Date(iso);
-  return Number.isFinite(d.getTime()) ? d.toLocaleString([], { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—";
-};
 
 export function outcomePill(outcome) {
   return el("span", { class: `opill opill-${outcome}`, text: OUTCOME_LABELS[outcome] || outcome || "—" });
@@ -67,13 +63,14 @@ function header(d) {
     ? `${when.toLocaleDateString([], { day: "2-digit", month: "2-digit", year: "numeric" })} ${when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })} webCall`
     : "webCall";
   const ref = d.claim_reference ? `Claim ${d.claim_reference}` : d.callback_id ? `Callback ${d.callback_id}` : null;
-  const cost = d.stats.est_cost_usd;
+  const cb = d.cost_breakdown;
+  const cost = cb ? cb.total_usd : null;
   const meta = [
     ["Call ID", d.call_id],
     ["Assistant", `David${d.model ? ` · ${d.model}` : ""}`],
     ["Ended", `${ENDED_TEXT[d.outcome] || d.outcome}${d.escalation_reason ? ` (${reasonLabel(d.escalation_reason)})` : ""}`],
     ["Duration", d.ended_at ? fmtDuration(d.duration_s) : `${fmtDuration(d.duration_s)} so far`],
-    ["Cost", cost === null || cost === undefined ? "—" : `${fmtUsd(cost)}${d.stats.est_cost_complete ? "" : " (partial)"}`],
+    ["Cost", cost === null || cost === undefined ? "—" : `${fmtUsd(cost)}${cb && cb.complete ? "" : " (partial)"}`],
     ref ? ["Result", ref] : null,
   ].filter(Boolean);
   return el("header", { class: "cd-head" },
@@ -98,7 +95,8 @@ function tiles(d) {
     tile("Median reply", fmtMs(s.latency_p50_ms), `target ≤ ${fmtNum(LATENCY_TARGET_MS)} ms`),
     tile("Slowest reply", fmtMs(s.latency_max_ms), s.slow_turns ? `${fmtNum(s.slow_turns)} over target` : "none over target"),
     tile("Validation failures", fmtNum(s.validation_failures), s.validation_failures ? "see the table below" : "none"),
-    tile("Est. cost", fmtUsd(s.est_cost_usd), s.est_cost_complete ? "all rates set" : "partial: LLM rates unset"));
+    tile("Est. cost", d.cost_breakdown.total_usd === null ? "—" : fmtUsd(d.cost_breakdown.total_usd),
+      d.cost_breakdown.complete ? "all rates set" : "partial: some rates not set"));
 }
 
 function journey(d) {
@@ -133,7 +131,7 @@ function fields(d) {
       fmtNum(f.corrections), f.first_s === null ? "—" : fmtOffset(f.first_s)];
   });
   return section("Fields",
-    note(`${sum.captured} of ${sum.total} captured${sum.failed ? `, ${sum.failed} failed` : ""}. Only the field name and status are stored: the values the caller gave are never shown here.`),
+    note(`${sum.captured} of ${sum.total} captured${sum.failed ? `, ${sum.failed} failed` : ""}. The values the caller gave are under Structured Outputs.`),
     table("Claim fields captured on this call", ["Field", "Status", "Attempts", "Problems", "Corrections", "First captured"], rows));
 }
 

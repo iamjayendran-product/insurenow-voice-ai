@@ -299,7 +299,7 @@ export function renderSafety(root, summary, evals) {
       el("p", { class: "tile-note", text: lb ? `Run #${lb.id}, ${lb.git_sha}` : "Run: uv run python -m evals.run_evals" })),
   ];
   root.append(el("div", { class: "stats" }, items));
-  root.append(el("p", { class: "note", text: "PII is masked in every dashboard response: no phone, licence, policy or registration numbers, names or transcripts are shown." }));
+  root.append(el("p", { class: "note", text: "PII is masked in the Overview. A call's transcript, messages and claim values appear only in that call's Transcripts, Messages and Structured Outputs tabs." }));
 }
 
 export function renderFunnel(root, funnel) {

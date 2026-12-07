@@ -34,11 +34,11 @@ async function getJson(path) {
 
 async function loadLive(since) {
   const q = `since=${encodeURIComponent(since)}`;
-  const [summary, funnel, latency, calls, evals] = await Promise.all([
+  const [summary, funnel, latency, calls, evals, assistant] = await Promise.all([
     getJson(`/metrics/summary?${q}`), getJson(`/metrics/funnel?${q}`), getJson(`/metrics/latency?${q}`),
     getJson(`/metrics/calls?${q}&limit=200`), getJson("/evals/summary"),
+    getJson("/metrics/assistant").catch(() => null),          // the strip is optional and must not delay a refresh
   ]);
-  const assistant = await getJson("/metrics/assistant").catch(() => null);   // the strip is optional
   return { summary, funnel, latency, calls, evals, assistant };
 }
 

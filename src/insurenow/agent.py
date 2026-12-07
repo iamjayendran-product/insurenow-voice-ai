@@ -307,7 +307,8 @@ def attach_session_telemetry(session: Any, flow: ClaimFlow, *, model: str | None
       component sum (see telemetry.py).
     - "user_input_transcribed" (transcript, is_final) -> danger_signal on final
       transcripts that mention injury or danger. The text is never stored or logged.
-    - "conversation_item_added" -> transcript / tool-call rows via `content` (never events).
+    - "conversation_item_added" (messages) and "function_tools_executed" (tool calls and results) -> rows via
+      `content` (never events); the system prompt is recorded once at attach.
     - "close" (CloseEvent) -> call_ended (once; the worker's shutdown hook is a backstop).
     Handlers never raise into the session.
     """
@@ -356,14 +357,22 @@ def attach_session_telemetry(session: Any, flow: ClaimFlow, *, model: str | None
                 text = item.text_content
                 if text:
                     content.message(item.role, "message", text)
-            elif kind == "function_call":
-                content.message("assistant", "tool_call", item.name,
-                                {"arguments": item.arguments, "call_id": item.call_id})
-            elif kind == "function_call_output":
-                content.message("tool", "tool_result", item.output,
-                                {"name": item.name, "call_id": item.call_id, "is_error": item.is_error})
         except Exception as e:  # noqa: BLE001
             logger.warning("content telemetry failed: %s", type(e).__name__)
+
+    def on_tools(ev: Any) -> None:
+        # livekit 1.8.11 emits tool items only here (never on conversation_item_added); the two
+        # lists are parallel (same index, same call_id).
+        if content is None:
+            return
+        try:
+            for call, out in zip(ev.function_calls, ev.function_call_outputs):
+                content.message("assistant", "tool_call", call.name,
+                                {"arguments": call.arguments, "call_id": call.call_id})
+                content.message("tool", "tool_result", out.output,
+                                {"name": out.name, "call_id": out.call_id, "is_error": out.is_error})
+        except Exception as e:  # noqa: BLE001
+            logger.warning("tool content telemetry failed: %s", type(e).__name__)
 
     def on_close(_ev: Any) -> None:
         try:
@@ -375,6 +384,9 @@ def attach_session_telemetry(session: Any, flow: ClaimFlow, *, model: str | None
     session.on("speech_created", on_speech_created)
     session.on("user_input_transcribed", on_transcript)
     session.on("conversation_item_added", on_item)
+    session.on("function_tools_executed", on_tools)
+    if content is not None:
+        content.message("system", "system", SYSTEM_PROMPT)
     session.on("close", on_close)
 
 

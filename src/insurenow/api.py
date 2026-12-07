@@ -80,7 +80,8 @@ def create_app(
             ))
             .to_jwt()
         )
-        return {"url": settings.livekit_url, "token": jwt, "room": room, "identity": identity}
+        return {"url": settings.livekit_url, "token": jwt, "room": room, "identity": identity,
+                "record_calls": settings.record_calls}
 
     def _listing(fetch) -> JSONResponse:
         try:

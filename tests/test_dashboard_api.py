@@ -711,3 +711,23 @@ def test_assistant_endpoint_shape(client):
     assert set(a) >= {"per_minute_cost_usd", "avg_latency_ms", "transcriber", "model", "voice"}
     assert a["model"]["model"] == SETTINGS.llm_model and a["transcriber"]["provider"] and a["voice"]["provider"]
     assert a["per_minute_cost_usd"] is None or a["per_minute_cost_usd"] >= 0
+
+
+def test_assistant_payload_reads_each_call_only_once_per_call(seeded, monkeypatch):
+    """Cost must not grow with calls x all events: each call_detail sees only its own rows."""
+    seen = []
+    real = m.call_detail
+
+    def spy(rows, call_id, rates=None):
+        seen.append({r["call_id"] for r in rows})
+        return real(rows, call_id, rates)
+
+    monkeypatch.setattr(m, "call_detail", spy)
+    rows, _ = dash.read_events(seeded, NOW - timedelta(days=7))
+    out = dash.assistant_payload(rows, NOW - timedelta(days=7), RATES, "claude-test", "deepgram", "cartesia")
+    assert out["name"] == "David" and len(seen) >= 5
+    assert all(len(ids) == 1 for ids in seen)
+
+
+def test_token_says_whether_the_conversation_is_saved(client):
+    assert client.get("/token").json()["record_calls"] is True

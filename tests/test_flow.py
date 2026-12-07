@@ -109,6 +109,7 @@ def test_consent_hint_matches_no_recording_notice(flow):
     hint = flow.next_prompt_hint().lower()
     assert "consent to record" not in hint
     assert "no audio" in hint
+    assert "conversation text is saved" in hint  # an interrupted greeting is re-said from this hint
     assert "injured or in danger" in hint
 
 

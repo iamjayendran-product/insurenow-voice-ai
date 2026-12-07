@@ -10,7 +10,7 @@ David collects, validates and confirms. It never quotes, promises a payout, or d
 - **Claim flow** (`flow.py`): a code-enforced state machine. The LLM talks; the code decides what is still missing and what is valid.
 - **Store** (`store.py`): SQLite behind a `ClaimStore` protocol, seeded with mock policies.
 - **API** (`api.py`): FastAPI. Issues room tokens, lists claims and callbacks, serves metrics and eval results, and serves the `web/` pages.
-- **Telemetry and metrics** (`telemetry.py`, `metrics.py`): every call emits events; all KPIs are computed from events only. PII is masked everywhere.
+- **Telemetry and metrics** (`telemetry.py`, `metrics.py`): every call emits events; all KPIs are computed from events only. PII is masked in events, logs and every response except a call's own content (see Privacy).
 - **Evals** (`evals/`): golden scenarios run against the real agent, with hard release gates.
 
 ## Prerequisites

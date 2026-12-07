@@ -67,6 +67,8 @@ async function startLive() {
     const res = await fetch(`/token?name=${encodeURIComponent(nameEl.value.trim())}`);
     if (!res.ok) throw new Error(String(res.status));
     creds = await res.json();
+    const note = document.getElementById("rec-note");
+    if (note) note.hidden = creds.record_calls === false;   // shown only when the server saves the text
   } catch {
     return stale() || fail("Could not get a call token from the server. Is the API running?");
   }

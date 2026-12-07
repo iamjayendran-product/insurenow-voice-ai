@@ -653,8 +653,9 @@ class ClaimFlow:
         if step is Step.DONE:
             return self._done_hint()
         if step is Step.CONSENT:
-            return ("Greet the caller, say this call is processed only to register their claim "
-                    "and that no audio is stored, then ask whether anyone is injured or in danger.")
+            return ("Greet the caller, say this call is processed only to register their claim, "
+                    "that the conversation text is saved, and that no audio is stored, then ask whether anyone "
+                    "is injured or in danger.")
         if step is Step.CONFIRM:
             if self.read_back_done:
                 return ("If the caller confirms, call confirm_and_submit; "

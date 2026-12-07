@@ -551,7 +551,7 @@ def test_conversation_items_are_recorded_as_content(tele):
 
     from livekit.agents.llm import ChatMessage, FunctionCall, FunctionCallOutput
 
-    from insurenow.agent import attach_session_telemetry
+    from insurenow.agent import SYSTEM_PROMPT, attach_session_telemetry
 
     flow, sink = tele
     content = _FakeContent()
@@ -559,11 +559,15 @@ def test_conversation_items_are_recorded_as_content(tele):
     attach_session_telemetry(session, flow, model="m", content=content)
     session.fire("conversation_item_added", SimpleNamespace(item=ChatMessage(role="user", content=["my plate is MH12AB1234"])))
     session.fire("conversation_item_added", SimpleNamespace(item=ChatMessage(role="assistant", content=["Got it."])))
-    session.fire("conversation_item_added", SimpleNamespace(item=FunctionCall(call_id="c1", name="record_field", arguments='{"field": "x"}')))
-    session.fire("conversation_item_added", SimpleNamespace(item=FunctionCallOutput(call_id="c1", name="record_field", output="ok", is_error=False)))
     session.fire("conversation_item_added", SimpleNamespace(item=SimpleNamespace(type="agent_handoff")))
     session.fire("conversation_item_added", SimpleNamespace())  # malformed: ignored
+    # livekit 1.8.11 never emits tool items on conversation_item_added: they arrive here
+    session.fire("function_tools_executed", SimpleNamespace(
+        function_calls=[FunctionCall(call_id="c1", name="record_field", arguments='{"field": "x"}')],
+        function_call_outputs=[FunctionCallOutput(call_id="c1", name="record_field", output="ok", is_error=False)]))
+    session.fire("function_tools_executed", SimpleNamespace())  # malformed: ignored
     assert content.rows == [
+        ("system", "system", SYSTEM_PROMPT, None),
         ("user", "message", "my plate is MH12AB1234", None),
         ("assistant", "message", "Got it.", None),
         ("assistant", "tool_call", "record_field", {"arguments": '{"field": "x"}', "call_id": "c1"}),

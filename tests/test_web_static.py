@@ -197,3 +197,12 @@ def test_calls_logic_unit_tests():
     r = subprocess.run(["node", str(Path(__file__).parent / "calls_logic.test.mjs")],
                        capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_privacy_text_matches_what_is_stored(client):
+    stale = ("never shown here", "or transcripts are shown")
+    for path in ("/call-detail.js", "/dashboard-render.js", "/call-tabs.js"):
+        text = client.get(path).text
+        assert not any(p in text for p in stale), path
+    assert "conversation text is saved" in client.get("/index.html").text
+    assert "record_calls" in client.get("/app.js").text

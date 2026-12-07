@@ -422,8 +422,12 @@ def assistant_payload(rows: Sequence[Mapping], since: datetime, rates: m.CostRat
                 if isinstance(data.get("provider"), str):
                     tgt["provider"] = safe_label(data["provider"])
     complete = True
+    by_call: dict[str, list] = {}
+    for r in rows:
+        if isinstance(r, Mapping):
+            by_call.setdefault(r.get("call_id"), []).append(r)
     for c in m.recent_calls(rows, limit=200, since=since):
-        d = m.call_detail(rows, c.call_id, rates)
+        d = m.call_detail(by_call.get(c.call_id, ()), c.call_id, rates)   # one call's rows, not the window
         if d is None:
             continue
         cb = d["cost_breakdown"]
