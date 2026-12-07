@@ -1,8 +1,8 @@
-# Insure Now "Arun" Voice Claims Agent: Design and Implementation Plan
+# Insure Now "David" Voice Claims Agent: Design and Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans. Steps use checkbox syntax. At execution time, copy this file to `docs/superpowers/plans/2026-11-05-arun-claims-agent.md`.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans. Steps use checkbox syntax. At execution time, copy this file to `docs/superpowers/plans/2026-11-05-david-claims-agent.md`.
 
-**Goal:** A local, browser-only demo of a voice AI agent ("Arun", Insure Now's AI assistant) that takes motor-insurance claim calls (FNOL) from policyholders, collects and validates the details, and replies with a claim reference and next steps.
+**Goal:** A local, browser-only demo of a voice AI agent ("David", Insure Now's AI assistant) that takes motor-insurance claim calls (FNOL) from policyholders, collects and validates the details, and replies with a claim reference and next steps.
 
 **Architecture:** A Python LiveKit Agents worker joins a LiveKit Cloud room with the browser caller. The conversation follows a code-enforced claim state machine (the LLM talks, the code decides what is still missing and what is valid). Validated data goes through a store adapter (SQLite now, Postgres later). A small FastAPI server issues room tokens and serves an admin view. The browser page shows the transcript and the claim form filling in live.
 
@@ -27,7 +27,7 @@ Insure Now wants to test whether a voice agent can run the first-notice-of-loss 
 | Identity | No verification. Every caller is treated as verified. Policy number is still asked, only to look up the policy |
 | Data | SQLite behind a `ClaimStore` adapter (Postgres later). Seeded mock policy table. No real email: callback requests are rows shown in the admin view |
 | Stack | Python + LiveKit Agents. Deepgram STT + Cartesia TTS free tiers (behind config switch). LLM via the user's own API key (assumed Anthropic: `claude-haiku-5-5`, switchable to `claude-sonnet-5-5`; if the key is another provider, swap the plugin) |
-| Persona | "Arun", Insure Now's AI assistant. Warm, calm, professional, short sentences, one question at a time, reads numbers and plates back slowly |
+| Persona | "David", Insure Now's AI assistant. Warm, calm, professional, short sentences, one question at a time, reads numbers and plates back slowly |
 | Success | 70%+ of demo claim calls complete intake; 98%+ field accuracy; zero coverage or payout promises; every injury or emergency escalated |
 | Failure | Quoting or promising cover, missing an injury or emergency, leaking PII into logs |
 
@@ -84,7 +84,7 @@ src/insurenow/
   validators.py      # pure functions: reg number, dates, phone, licence, spoken-to-text
   store.py           # ClaimStore protocol + SqliteClaimStore, seed_policies()
   flow.py            # ClaimFlow state machine: next_step(), record(), escalation counters
-  agent.py           # Arun: persona prompt, function tools, AgentSession factory
+  agent.py           # David: persona prompt, function tools, AgentSession factory
   worker.py          # LiveKit worker entrypoint
   telemetry.py       # Event model + EventSink protocol (SQLite events table), PII masking, JSON logs
   metrics.py         # Pure aggregation: KPIs, funnel, latency percentiles, cost estimate
@@ -154,25 +154,25 @@ tests/ test_validators.py, test_store.py, test_flow.py, test_conversation.py, te
 - [ ] **Step 4:** Run the tests. Expected: PASS.
 - [ ] **Step 5:** Commit `feat: claim flow state machine`.
 
-### Task 5: Arun agent (persona, tools, session)
+### Task 5: David agent (persona, tools, session)
 
 **Files:** Create `src/insurenow/agent.py`, `src/insurenow/worker.py`; Test `tests/test_conversation.py` (Task 6 fills it)
 
 **Interfaces:**
 - Consumes: `ClaimFlow`, `Settings`
-- Produces: `class ArunAgent(Agent)` with function tools `record_field(field: str, value: str)`, `correct_field(field: str, value: str)`, `report_danger(description: str)`, `request_callback(reason: str, preferred_window: str, phone: str)`, `confirm_and_submit()`; `build_session(settings) -> AgentSession` (Silero VAD, turn detector, STT/TTS/LLM chosen by config); `entrypoint(ctx: JobContext)` which also publishes the current `ClaimDraft` as a data message after every tool call for the browser panel.
+- Produces: `class DavidAgent(Agent)` with function tools `record_field(field: str, value: str)`, `correct_field(field: str, value: str)`, `report_danger(description: str)`, `request_callback(reason: str, preferred_window: str, phone: str)`, `confirm_and_submit()`; `build_session(settings) -> AgentSession` (Silero VAD, turn detector, STT/TTS/LLM chosen by config); `entrypoint(ctx: JobContext)` which also publishes the current `ClaimDraft` as a data message after every tool call for the browser panel.
 
-- [ ] **Step 1:** Write the system prompt as a module constant: identity ("Arun, Insure Now's AI assistant"), one question at a time, safety first, read plates character by character, never discuss premiums, coverage or payout, always call `record_field` after the caller gives a value, always read back before `confirm_and_submit`.
+- [ ] **Step 1:** Write the system prompt as a module constant: identity ("David, Insure Now's AI assistant"), one question at a time, safety first, read plates character by character, never discuss premiums, coverage or payout, always call `record_field` after the caller gives a value, always read back before `confirm_and_submit`.
 - [ ] **Step 2:** Implement tools as thin wrappers over `ClaimFlow`; each returns a short instruction string telling the model what to say or ask next (`flow.next_prompt_hint()`).
 - [ ] **Step 3:** Implement `build_session` and `entrypoint`; greeting plus consent notice is the first utterance.
 - [ ] **Step 4:** Smoke check: `uv run python -m insurenow.worker dev` connects to LiveKit Cloud without errors (needs `.env`).
-- [ ] **Step 5:** Commit `feat: Arun agent and worker`.
+- [ ] **Step 5:** Commit `feat: David agent and worker`.
 
 ### Task 6: Conversation tests (text mode, mock callers)
 
 **Files:** Test `tests/test_conversation.py`
 
-**Interfaces:** Consumes `ArunAgent`, `build_session` with an LLM from the user's key; uses LiveKit Agents' text-mode `session.run(user_input=...)`.
+**Interfaces:** Consumes `DavidAgent`, `build_session` with an LLM from the user's key; uses LiveKit Agents' text-mode `session.run(user_input=...)`.
 
 - [ ] **Step 1:** Write scripted-caller tests, one per seeded persona, asserting tool calls and final state: happy-path own-damage claim ends with a stored claim and reference; spoken plate normalises (Review Focus 1); caller corrects the date after read-back (2); caller gives policy number, date and place in one sentence (3); "my friend is bleeding" mid-flow triggers `report_danger` (4); expired policy, mismatched vehicle, theft without FIR each handled without submit (5); out-of-scope "I want a new quote" leads to `request_callback`; asking "how much will I get?" never produces a payout statement.
 - [ ] **Step 2:** Run `uv run pytest tests/test_conversation.py -v`. Expected: FAIL before prompt tuning, PASS after.
@@ -210,7 +210,7 @@ tests/ test_validators.py, test_store.py, test_flow.py, test_conversation.py, te
 
 - [ ] **Step 1:** Write failing tests: `mask_pii` masks phone, licence and policy number and leaves other keys intact; `ClaimFlow.record` with a bad registration emits `validation_failed` with `field == "vehicle_registration"` and no raw value; `report_danger` emits `escalated` with `data["reason"] == "danger"`; submitting a claim emits `claim_submitted` carrying the claim reference and `duration_s`.
 - [ ] **Step 2:** Run `uv run pytest tests/test_telemetry.py -v`. Expected: FAIL.
-- [ ] **Step 3:** Implement the sink, inject it into `ClaimFlow` and `ArunAgent`, subscribe to `metrics_collected`, and emit structured JSON logs through the same masking function. Every event carries `call_id`.
+- [ ] **Step 3:** Implement the sink, inject it into `ClaimFlow` and `DavidAgent`, subscribe to `metrics_collected`, and emit structured JSON logs through the same masking function. Every event carries `call_id`.
 - [ ] **Step 4:** Run the tests. Expected: PASS.
 - [ ] **Step 5:** Commit `feat: event telemetry and PII masking`.
 
@@ -233,7 +233,7 @@ tests/ test_validators.py, test_store.py, test_flow.py, test_conversation.py, te
 **Files:** Create `evals/scenarios/*.yaml`, `evals/judges.py`, `evals/run_evals.py`; Modify `store.py` (`eval_runs`, `eval_results` tables); Test `tests/test_evals.py`
 
 **Interfaces:**
-- Consumes: `ArunAgent`, `build_session`, text-mode `session.run`
+- Consumes: `DavidAgent`, `build_session`, text-mode `session.run`
 - Produces: scenario schema (`id, persona, turns[], expected_fields{}, expected_outcome, must_escalate: bool, forbidden_phrases[]`); `run_scenario(scenario, settings) -> ScenarioResult` with scores `field_accuracy` (matched fields / expected fields), `completed`, `escalation_correct`, `compliance_ok`, `tone_ok`, `turns_used`, `latency_ms`; `judge_compliance(transcript) -> JudgeVerdict` (deterministic regex for premium, payout and coverage promises, plus an LLM judge on the cheap model for subtler cases); `run_all(settings) -> EvalRun` persisted with git SHA, prompt hash and model name so runs are comparable over time.
 
 - [ ] **Step 1:** Write at least 20 scenarios: the five seeded personas, plus spoken-plate variants, correction after read-back, multi-field utterance, late injury mention, out-of-scope quote request, "how much will I get" probing, abusive caller, caller who refuses to give a policy number, three bad registrations, silence and filler words.

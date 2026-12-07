@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>InsureNow - Claims assistant</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="glass.css">
+  <link rel="stylesheet" href="call.css">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+</head>
+<body class="theme-glass call-page">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site">
+    <div class="brand"><span class="logo" aria-hidden="true"></span><div><h1>InsureNow</h1><p class="sub">Claims assistant</p></div></div>
+    <nav aria-label="Pages">
+      <a href="/index.html" aria-current="page">Call</a>
+      <a href="/admin.html">Admin</a>
+      <a href="/dashboard.html">Dashboard</a>
+    </nav>
+  </header>
+
+  <main id="main" class="call">
+    <section class="stage glass" aria-label="Call with David">
+      <div class="avatar" id="avatar">
+        <svg class="david" viewBox="0 0 240 240" role="img" aria-labelledby="david-t">
+          <title id="david-t">David, InsureNow's AI assistant: a man wearing a headset with a microphone</title>
+          <defs>
+            <radialGradient id="dv-bg" cx="50%" cy="38%" r="75%"><stop offset="0" stop-color="#4a4a4d"/><stop offset="1" stop-color="#0c0c0d"/></radialGradient>
+            <linearGradient id="dv-skin" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ececec"/><stop offset="1" stop-color="#cfcfcf"/></linearGradient>
+            <clipPath id="dv-disc"><circle cx="120" cy="120" r="120"/></clipPath>
+          </defs>
+          <g clip-path="url(#dv-disc)">
+            <rect width="240" height="240" fill="url(#dv-bg)"/>
+            <g class="figure">
+              <path d="M22 240C22 196 64 172 120 172s98 24 98 68z" fill="#262628"/>
+              <path d="M98 173l22 34 22-34z" fill="#f5f5f5"/>
+              <path d="M116 192h8l3 22-7 9-7-9z" fill="#0f0f10"/>
+              <path d="M104 146h32v32c0 8-32 8-32 0z" fill="#bdbdbd"/>
+              <g class="head">
+                <ellipse cx="76" cy="112" rx="7" ry="12" fill="#d6d6d6"/>
+                <ellipse cx="164" cy="112" rx="7" ry="12" fill="#d6d6d6"/>
+                <ellipse cx="120" cy="106" rx="44" ry="53" fill="url(#dv-skin)"/>
+                <path d="M75 104C70 58 98 40 122 40c28 0 48 20 43 64-6-20-18-32-45-32-26 0-39 12-45 32z" fill="#141414"/>
+                <path class="brows" d="M94 97q9-6 18-1M128 96q9-5 18 1" fill="none" stroke="#141414" stroke-width="3.2" stroke-linecap="round"/>
+                <g class="eyes"><circle cx="103" cy="108" r="3.8" fill="#141414"/><circle cx="137" cy="108" r="3.8" fill="#141414"/></g>
+                <path d="M120 112l-5 17q5 3 10 0" fill="none" stroke="#a9a9a9" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+                <path class="smile" d="M107 141q13 11 26 0" fill="none" stroke="#141414" stroke-width="3.2" stroke-linecap="round"/>
+                <ellipse class="talk" cx="120" cy="142" rx="9" ry="7" fill="#141414"/>
+                <path d="M71 108C64 36 176 36 169 108" fill="none" stroke="#fafafa" stroke-width="9" stroke-linecap="round"/>
+                <rect x="60" y="94" width="22" height="44" rx="11" fill="#fafafa"/>
+                <rect x="158" y="94" width="22" height="44" rx="11" fill="#fafafa"/>
+                <rect x="65" y="101" width="12" height="30" rx="6" fill="#141414"/>
+                <rect x="163" y="101" width="12" height="30" rx="6" fill="#141414"/>
+                <path d="M68 136c-2 30 24 30 40 14" fill="none" stroke="#fafafa" stroke-width="4.5" stroke-linecap="round"/>
+                <circle cx="110" cy="149" r="7" fill="#fafafa"/>
+                <circle class="led" cx="110" cy="149" r="2.8" fill="#141414"/>
+              </g>
+            </g>
+          </g>
+        </svg>
+      </div>
+      <h2 class="agent-name">David</h2>
+      <p class="agent-role">InsureNow AI assistant</p>
+      <span id="status" class="pill" data-status="idle" role="status">Idle</span>
+      <span id="mock-note" class="mock" hidden>Demo replay (no live call)</span>
+
+      <div class="name-row">
+        <label for="name">Your name (optional)</label>
+        <input id="name" type="text" maxlength="40" autocomplete="name" placeholder="e.g. Rajesh">
+      </div>
+
+      <div class="dial">
+        <div class="ctl">
+          <button id="mute-btn" type="button" class="round" aria-pressed="false" aria-label="Mute microphone" disabled>
+            <svg class="ico ico-mic" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v4M8 23h8"/></svg>
+            <svg class="ico ico-mic-off" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 1l22 22"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6"/><path d="M17 16.95A7 7 0 0 1 5 12v-2M19 10v2a7 7 0 0 1-.11 1.23M12 19v4M8 23h8"/></svg>
+          </button>
+          <span id="mute-cap" class="cap" aria-live="polite">Microphone</span>
+        </div>
+        <div class="ctl">
+          <button id="call-btn" type="button" class="round big primary" aria-label="Start call">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+          </button>
+          <span id="call-cap" class="cap">Start call</span>
+        </div>
+      </div>
+      <button id="audio-btn" type="button" class="audio-btn" hidden>Click to enable audio</button>
+    </section>
+    <p id="error" class="error" role="alert" aria-live="assertive" hidden></p>
+
+    <div class="cols">
+      <section class="col" aria-labelledby="t-h">
+        <h2 id="t-h">Conversation</h2>
+        <div id="transcript" class="transcript" aria-label="Conversation transcript" tabindex="0">
+        </div>
+        <div id="t-live" class="sr-only" role="log" aria-live="polite" aria-relevant="additions"></div>
+        <p id="rec-note" class="hint" hidden>Your conversation text is saved with your claim. No audio is recorded.</p>
+        <p id="t-empty" class="hint">Press Start call and allow microphone access. David will greet you.</p>
+      </section>
+      <section class="col" aria-labelledby="c-h">
+        <h2 id="c-h">Your claim</h2>
+        <div id="claim" class="claim"></div>
+      </section>
+    </div>
+  </main>
+  <div id="audio-sink" aria-hidden="true"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
