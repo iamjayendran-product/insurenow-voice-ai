@@ -8,6 +8,7 @@ import {
   EVENT_GROUPS, OUTCOME_LABELS, codeLabel, fieldLabel, fieldSummary, filterEvents, flagMeta, fmtOffset, stepSegments,
   turnBars,
 } from "./calls-logic.js";
+import { costTab, latencyTab } from "./call-cost.js";
 import { messagesTab, note, renderTabBar, section, structuredTab, table, tile, transcriptTab } from "./call-tabs.js";
 
 const stage = (s) => STAGE_LABELS[s] || s || "—";
@@ -237,14 +238,15 @@ const TAB_BODY = {
   analysis: (d) => analysisTab(d),
   structured: (d, c) => structuredTab(d, c),
   messages: (d, c) => messagesTab(c),
-  cost: (d) => usage(d),
-  latency: (d) => latency(d),
+  cost: (d, c, redraw) => el("div", {}, costTab(d, redraw), usage(d)),
+  latency: (d) => latencyTab(d, latency(d)),
 };
 
 /** Full detail for one call: `d` is GET /metrics/calls/{id}, `content` is /content (or null when it
  *  could not be loaded), `tab` one of TABS. */
 export function renderCallDetail(root, d, content, { tab = "transcripts" } = {}) {
-  const body = (TAB_BODY[tab] || TAB_BODY.transcripts)(d, content);
+  const redraw = () => renderCallDetail(root, d, content, { tab });   // for in-tab controls (cost toggle)
+  const body = (TAB_BODY[tab] || TAB_BODY.transcripts)(d, content, redraw);
   root.replaceChildren(header(d), renderTabBar(d.call_id, tab), el("div", { class: "cd-tabpanel", role: "tabpanel" }, body));
 }
 

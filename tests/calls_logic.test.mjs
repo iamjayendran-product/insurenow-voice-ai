@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {
   OUTCOME_FILTERS, codeLabel, countByFilter, eventGroup, fieldSummary, filterCalls, filterEvents, flagMeta, fmtOffset,
-  parseRoute, routeHash, stepSegments, turnBars, TABS, structuredRows,
+  parseRoute, routeHash, stepSegments, turnBars, TABS, structuredRows, donutSegments,
 } from "../web/calls-logic.js";
 import { mockBundle, mockContent, mockDetail } from "../web/dashboard-mock.js";
 
@@ -123,6 +123,24 @@ for (const variant of ["1", "fail"]) {
   }
 }
 assert.throws(() => mockDetail("call_ffffffffffff", "1", now));
+
+// donut: shares of the known cost, cumulative from 0 to 1; nothing to draw without a known cost
+const seg = donutSegments([{ key: "stt", usd: 0.01 }, { key: "llm", usd: null }, { key: "tts", usd: 0.03 }, { key: "platform", usd: 0.06 }]);
+assert.deepEqual(seg.map((x) => x.key), ["stt", "tts", "platform"]);
+assert.ok(Math.abs(seg[0].pct - 10) < 1e-9 && Math.abs(seg[2].pct - 60) < 1e-9);
+assert.equal(seg[0].start, 0);
+assert.ok(seg.every((x, i) => i === 0 || Math.abs(x.start - seg[i - 1].end) < 1e-9));
+assert.ok(Math.abs(seg.at(-1).end - 1) < 1e-9);
+assert.deepEqual(donutSegments([{ key: "stt", usd: null }]), []);
+assert.deepEqual(donutSegments([{ key: "stt", usd: 0 }]), []);
+assert.deepEqual(donutSegments(undefined), []);
+for (const variant of ["1", "fail"]) {
+  const row = mockBundle(variant, "24h", now).calls[0];
+  const d = mockDetail(row.call_id, variant, now);
+  assert.deepEqual(d.cost_breakdown.items.map((i) => i.key), ["stt", "llm", "tts", "platform"]);
+  assert.deepEqual(d.latency_summary.components.map((c) => c.key), ["transcriber", "endpointing", "llm", "voice", "transport"]);
+  assert.equal(d.latency_summary.components.at(-1).avg_ms, null);
+}
 
 // mock content: same shape as /content, and it carries text a renderer must show literally
 const mc = mockContent(mockBundle("1", "24h", now).calls[0].call_id, "1", now);

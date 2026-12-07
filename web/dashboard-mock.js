@@ -306,8 +306,31 @@ export function mockDetail(callId, variant = "1", now = Date.now()) {
       turns: turns.length, latency_p50_ms: pct(lat, 50), latency_max_ms: lat.length ? Math.max(...lat) : null, slow_turns: slow.length,
       validation_failures: failureCount(c), corrections: c.corrections, danger_signals: c.danger ? 1 : 0,
       prompt_tokens: Math.round(c.tokens * 0.94), completion_tokens: Math.round(c.tokens * 0.06), cached_tokens: Math.round(c.tokens * 0.4),
-      llm_requests: turns.length + 2, tts_chars: c.tts_chars, stt_audio_s: c.stt_s, est_cost_usd: (c.stt_s / 60) * 0.0077, est_cost_complete: false,
+      llm_requests: turns.length + 2, tts_chars: c.tts_chars, stt_audio_s: c.stt_s, est_cost_usd: mockCost(c, dur).total_usd, est_cost_complete: true,
+    },
+    cost_breakdown: mockCost(c, dur),
+    latency_summary: {
+      turns: turns.length, avg_turn_ms: lat.length ? lat.reduce((a, b) => a + b, 0) / lat.length : null,
+      components: [
+        { key: "transcriber", label: "Transcriber", avg_ms: 120 + r() * 60 }, { key: "endpointing", label: "Endpointing", avg_ms: 280 + r() * 90 },
+        { key: "llm", label: "LLM", avg_ms: lat.length ? lat.reduce((a, b) => a + b, 0) / lat.length * 0.45 : null },
+        { key: "voice", label: "Voice", avg_ms: 150 + r() * 60 }, { key: "transport", label: "Transport", avg_ms: null }],
     },
     steps, fields, turns, escalations, validation_failures: failures, timeline: { truncated: false, events },
   };
+}
+
+// Mock rates (not real prices): STT 0.0077/min, LLM 3 / 15 per M tokens, TTS 0.02 per 1k chars, platform 0.05/min.
+function mockCost(c, dur) {
+  const stt = (c.stt_s / 60) * 0.0077;
+  const llm = ((c.tokens * 0.94) / 1e6) * 3 + ((c.tokens * 0.06) / 1e6) * 15;
+  const tts = (c.tts_chars / 1000) * 0.02;
+  const platform = (dur / 60) * 0.05;
+  const total = stt + llm + tts + platform;
+  const item = (key, label, usd, detail) => ({ key, label, usd, pct: (usd / total) * 100, detail });
+  return { total_usd: total, complete: true, items: [
+    item("stt", "STT (Speech-to-Text)", stt, { audio_s: c.stt_s }),
+    item("llm", "LLM", llm, { prompt_tokens: Math.round(c.tokens * 0.94), cached_tokens: Math.round(c.tokens * 0.4), completion_tokens: Math.round(c.tokens * 0.06) }),
+    item("tts", "TTS (Text-to-Speech)", tts, { characters: c.tts_chars }),
+    item("platform", "Platform (LiveKit)", platform, { minutes: dur / 60 })] };
 }

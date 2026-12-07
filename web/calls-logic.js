@@ -165,3 +165,18 @@ const GROUP_OF = {
 export const eventGroup = (type) => GROUP_OF[type] || "flow";
 export const filterEvents = (events, group) => (Array.isArray(events) ? events : [])
   .filter((e) => group === "all" || eventGroup(e.type) === group);
+
+/** Donut geometry: each component with a known cost, as a share of the known total, cumulative
+ *  from 0 to 1 (so the caller can turn start/end into arc angles). No known cost: nothing to draw. */
+export function donutSegments(items) {
+  const known = (Array.isArray(items) ? items : []).filter((i) => Number.isFinite(i.usd) && i.usd > 0);
+  const total = known.reduce((a, i) => a + i.usd, 0);
+  if (!(total > 0)) return [];
+  let at = 0;
+  return known.map((i) => {
+    const share = i.usd / total;
+    const seg = { key: i.key, pct: share * 100, start: at, end: at + share };
+    at += share;
+    return seg;
+  });
+}
