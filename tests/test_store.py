@@ -167,3 +167,27 @@ def test_two_stores_same_file(tmp_path):
     a, b = SqliteClaimStore(path), SqliteClaimStore(path)
     r1, r2 = a.save_claim(ClaimDraft()), b.save_claim(ClaimDraft())
     assert r1 != r2
+
+
+def test_messages_roundtrip(store):
+    store.add_message("call_a", "2026-12-07T10:00:00+00:00", "user", "message", "my plate is MH12AB1234")
+    store.add_message("call_a", "2026-12-07T10:00:01+00:00", "assistant", "tool_call", "record_field", {"field": "x"})
+    store.add_message("call_b", "2026-12-07T10:00:02+00:00", "user", "message", "other call")
+    rows = store.list_messages("call_a")
+    assert [r["role"] for r in rows] == ["user", "assistant"]
+    assert rows[0]["text"] == "my plate is MH12AB1234"
+    assert rows[1]["data"] == {"field": "x"} and rows[1]["kind"] == "tool_call"
+
+
+def test_field_values_roundtrip_latest_last(store):
+    store.add_field_value("call_a", "2026-12-07T10:00:00+00:00", "caller_name", "Raj")
+    store.add_field_value("call_a", "2026-12-07T10:00:05+00:00", "caller_name", "Rajesh")
+    rows = store.list_field_values("call_a")
+    assert [r["value"] for r in rows] == ["Raj", "Rajesh"]
+    assert store.list_field_values("call_zzz") == []
+
+
+def test_content_tables_isolated_from_events(store):
+    store.add_message("call_a", "2026-12-07T10:00:00+00:00", "user", "message", "hello")
+    store.add_field_value("call_a", "2026-12-07T10:00:00+00:00", "caller_name", "Raj")
+    assert store.list_events() == []

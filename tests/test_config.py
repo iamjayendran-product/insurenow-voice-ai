@@ -37,3 +37,12 @@ def test_settings_frozen():
     with pytest.raises(dataclasses.FrozenInstanceError):
         s.llm_model = "x"  # type: ignore[misc]
     assert isinstance(s, Settings)
+
+
+def test_record_calls_defaults_on():
+    assert load_settings(CREDS).record_calls is True
+
+
+@pytest.mark.parametrize("raw", ["0", "false", "No", "OFF"])
+def test_record_calls_can_be_disabled(raw):
+    assert load_settings({**CREDS, "RECORD_CALLS": raw}).record_calls is False

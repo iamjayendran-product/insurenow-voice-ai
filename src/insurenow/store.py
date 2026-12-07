@@ -111,6 +111,24 @@ class SqliteClaimStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_events_call ON events (call_id);
                 CREATE INDEX IF NOT EXISTS idx_events_type_ts ON events (type, ts);
+                CREATE TABLE IF NOT EXISTS call_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    call_id TEXT NOT NULL,
+                    ts TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    data TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_call_messages_call ON call_messages (call_id);
+                CREATE TABLE IF NOT EXISTS call_fields (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    call_id TEXT NOT NULL,
+                    ts TEXT NOT NULL,
+                    field TEXT NOT NULL,
+                    value TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_call_fields_call ON call_fields (call_id);
                 CREATE TABLE IF NOT EXISTS eval_runs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     started_at TEXT NOT NULL,
@@ -286,6 +304,31 @@ class SqliteClaimStore:
             rows = conn.execute(sql, args).fetchall()
         return [{"id": r["id"], "call_id": r["call_id"], "ts": r["ts"], "type": r["type"],
                  "step": r["step"], "field": r["field"], "data": json.loads(r["data"])} for r in rows]
+
+    # ---- call content (transcripts, tool calls, claim values; kept apart from events) ----
+
+    def add_message(self, call_id: str, ts: str, role: str, kind: str, text: str,
+                    data: dict | None = None, busy_timeout_s: float = 10.0) -> None:
+        with self._tx(write=True, timeout_s=busy_timeout_s) as conn:
+            conn.execute("INSERT INTO call_messages (call_id, ts, role, kind, text, data) VALUES (?,?,?,?,?,?)",
+                         (call_id, ts, role, kind, text, json.dumps(data or {})))
+
+    def add_field_value(self, call_id: str, ts: str, field: str, value: str,
+                        busy_timeout_s: float = 10.0) -> None:
+        with self._tx(write=True, timeout_s=busy_timeout_s) as conn:
+            conn.execute("INSERT INTO call_fields (call_id, ts, field, value) VALUES (?,?,?,?)",
+                         (call_id, ts, field, value))
+
+    def list_messages(self, call_id: str) -> list[dict]:
+        with self._tx() as conn:
+            rows = conn.execute("SELECT * FROM call_messages WHERE call_id = ? ORDER BY id", (call_id,)).fetchall()
+        return [{"id": r["id"], "call_id": r["call_id"], "ts": r["ts"], "role": r["role"], "kind": r["kind"],
+                 "text": r["text"], "data": json.loads(r["data"])} for r in rows]
+
+    def list_field_values(self, call_id: str) -> list[dict]:
+        with self._tx() as conn:
+            rows = conn.execute("SELECT * FROM call_fields WHERE call_id = ? ORDER BY id", (call_id,)).fetchall()
+        return [{"call_id": r["call_id"], "ts": r["ts"], "field": r["field"], "value": r["value"]} for r in rows]
 
     # ---- eval runs (evals/; not part of ClaimStore) --------------------------------
     # The caller passes PII-free data (evals.runner outcomes are redacted and masked).

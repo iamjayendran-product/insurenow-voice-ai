@@ -15,6 +15,7 @@ class Settings:
     stt_provider: str = "deepgram"
     tts_provider: str = "cartesia"
     db_path: str = "insurenow.db"
+    record_calls: bool = True
 
 
 def _required(env: Mapping[str, str], name: str) -> str:
@@ -34,4 +35,5 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         stt_provider=env.get("STT_PROVIDER") or "deepgram",
         tts_provider=env.get("TTS_PROVIDER") or "cartesia",
         db_path=env.get("DB_PATH") or "insurenow.db",
+        record_calls=(env.get("RECORD_CALLS") or "1").strip().lower() not in {"0", "false", "no", "off"},
     )
