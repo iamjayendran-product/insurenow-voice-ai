@@ -400,6 +400,49 @@ def _code(v: Any, allowed: Iterable[str]) -> str | None:
     return v if isinstance(v, str) and v in allowed else None
 
 
+def _clean_cost_breakdown(cb: Mapping) -> dict:
+    return {"total_usd": _num(cb["total_usd"]), "complete": bool(cb["complete"]),
+            "items": [{"key": i["key"], "label": i["label"], "usd": _num(i["usd"]), "pct": _num(i["pct"]),
+                       "detail": {k: _num(v) for k, v in i["detail"].items()}} for i in cb["items"]]}
+
+
+def assistant_payload(rows: Sequence[Mapping], since: datetime, rates: m.CostRates, llm_model: str,
+                      stt_provider: str, tts_provider: str) -> dict:
+    """The Assistant strip: configuration labels plus measured cost per minute and latency (since)."""
+    cost = minutes = 0.0
+    lat: list[float] = []
+    stt = {"provider": stt_provider, "model": None}
+    tts = {"provider": tts_provider, "model": None}
+    for r in rows:
+        if isinstance(r, Mapping) and r.get("type") == tm.TURN_METRICS and isinstance(r.get("data"), Mapping):
+            kind, data = r["data"].get("kind"), r["data"]
+            tgt = stt if kind == "stt" else tts if kind == "tts" else None
+            if tgt is not None and isinstance(data.get("model"), str):
+                tgt["model"] = safe_label(data["model"])
+                if isinstance(data.get("provider"), str):
+                    tgt["provider"] = safe_label(data["provider"])
+    complete = True
+    for c in m.recent_calls(rows, limit=200, since=since):
+        d = m.call_detail(rows, c.call_id, rates)
+        if d is None:
+            continue
+        cb = d["cost_breakdown"]
+        complete = complete and cb["complete"]
+        if cb["total_usd"] is not None and d["duration_s"] > 0:
+            cost += cb["total_usd"]
+            minutes += d["duration_s"] / 60.0
+        lat += [t["response_latency_ms"] for t in d["turns"] if t["response_latency_ms"] is not None]
+    return {
+        "name": "David",
+        "per_minute_cost_usd": (cost / minutes) if minutes > 0 else None,
+        "cost_complete": complete,
+        "avg_latency_ms": (sum(lat) / len(lat)) if lat else None,
+        "transcriber": {"label": "Transcriber", **stt},
+        "model": {"label": "Model", "provider": "Anthropic", "model": safe_label(llm_model)},
+        "voice": {"label": "Voice", **tts},
+    }
+
+
 def call_detail_payload(call_id: str, rows: Sequence[Mapping], rates: m.CostRates) -> dict | None:
     """One call's observability record (metrics.call_detail) plus its event timeline, reduced
     to closed sets, numbers and allowlisted ids; None if the call is unknown."""
@@ -438,6 +481,12 @@ def call_detail_payload(call_id: str, rows: Sequence[Mapping], rates: m.CostRate
                    "eou_delay_ms": num(x["eou_delay_ms"]), "llm_ttft_ms": num(x["llm_ttft_ms"]),
                    "tts_ttfb_ms": num(x["tts_ttfb_ms"]), "interrupted": bool(x["interrupted"])}
                   for x in d["turns"]],
+        "cost_breakdown": _clean_cost_breakdown(d["cost_breakdown"]),
+        "latency_summary": {
+            "turns": int(num(d["latency_summary"]["turns"]) or 0),
+            "avg_turn_ms": num(d["latency_summary"]["avg_turn_ms"]),
+            "components": [{"key": c["key"], "label": c["label"], "avg_ms": num(c["avg_ms"])}
+                           for c in d["latency_summary"]["components"]]},
         "escalations": [{"offset_s": num(x["offset_s"]), "reason": _code(x["reason"], ESCALATION_REASONS),
                          "from_step": _code(x["from_step"], STEP_NAMES), "upgraded": bool(x["upgraded"]),
                          "previous_reason": _code(x["previous_reason"], ESCALATION_REASONS)}

@@ -468,6 +468,51 @@ def _cost(u: _Usage, duration_s: float, r: CostRates) -> float:
             + duration_s / 60.0 * r.livekit_per_agent_minute)
 
 
+def _cost_breakdown(u: _Usage, duration_s: float, r: CostRates) -> dict:
+    """Per-component USD. A component whose rate is unset (0) has usd None, never 0.0, so
+    "free" is never implied. total_usd sums the known parts; complete means all four known."""
+    cached = min(u.cached, u.prompt)
+    minutes = duration_s / 60.0
+    llm_rated = r.llm_input_per_mtok > 0 or r.llm_output_per_mtok > 0
+    items = [
+        {"key": "stt", "label": "STT (Speech-to-Text)",
+         "usd": u.stt_s / 60.0 * r.deepgram_per_audio_minute if r.deepgram_per_audio_minute > 0 else None,
+         "detail": {"audio_s": u.stt_s}},
+        {"key": "llm", "label": "LLM",
+         "usd": ((u.prompt - cached) / 1e6 * r.llm_input_per_mtok + cached / 1e6 * r.llm_cached_input_per_mtok
+                 + u.completion / 1e6 * r.llm_output_per_mtok) if llm_rated else None,
+         "detail": {"prompt_tokens": u.prompt, "cached_tokens": u.cached, "completion_tokens": u.completion}},
+        {"key": "tts", "label": "TTS (Text-to-Speech)",
+         "usd": u.tts_chars / 1000.0 * r.tts_per_1k_chars if r.tts_per_1k_chars > 0 else None,
+         "detail": {"characters": u.tts_chars}},
+        {"key": "platform", "label": "Platform (LiveKit)",
+         "usd": minutes * r.livekit_per_agent_minute if r.livekit_per_agent_minute > 0 else None,
+         "detail": {"minutes": minutes}},
+    ]
+    known = [i["usd"] for i in items if i["usd"] is not None]
+    total = sum(known) if known else None
+    for i in items:
+        i["pct"] = (i["usd"] / total * 100.0) if (i["usd"] is not None and total) else None
+    return {"total_usd": total, "complete": len(known) == len(items), "items": items}
+
+
+def _latency_summary(call: Any, lat: list[float]) -> dict:
+    def avg(key: str) -> float | None:
+        vals = [v for v in (_num(e.data.get(key)) for e in call.of(tm.TURN_METRICS)) if v is not None]
+        return _mean(vals)
+
+    return {
+        "turns": len(lat), "avg_turn_ms": _mean(lat),
+        "components": [
+            {"key": "transcriber", "label": "Transcriber", "avg_ms": avg("transcription_delay_ms")},
+            {"key": "endpointing", "label": "Endpointing", "avg_ms": avg("eou_delay_ms")},
+            {"key": "llm", "label": "LLM", "avg_ms": avg("llm_ttft_ms")},
+            {"key": "voice", "label": "Voice", "avg_ms": avg("tts_ttfb_ms")},
+            {"key": "transport", "label": "Transport", "avg_ms": None},  # not measured by the worker
+        ],
+    }
+
+
 # ---- aggregations -------------------------------------------------------------------
 
 
@@ -757,6 +802,8 @@ def call_detail(events: Iterable[Event | Mapping], call_id: str,
     cbs = call.of(tm.CALLBACK_REQUESTED)
     starts = call.of(tm.CALL_STARTED)
     idx = call.furthest_index
+    cost_breakdown = _cost_breakdown(u, duration, rates)
+    latency_summary = _latency_summary(call, lat)
     return {
         "call_id": call_id, "started_at": format_ts(t0),
         "ended_at": format_ts(call.call_ended.ts) if call.call_ended is not None else None,
@@ -780,6 +827,7 @@ def call_detail(events: Iterable[Event | Mapping], call_id: str,
         },
         "steps": steps, "fields": fields_out, "turns": turns,
         "escalations": escalations, "validation_failures": failures,
+        "cost_breakdown": cost_breakdown, "latency_summary": latency_summary,
     }
 
 

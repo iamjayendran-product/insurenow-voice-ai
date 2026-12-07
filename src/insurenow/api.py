@@ -146,6 +146,16 @@ def create_app(
         except Exception:
             return _unavailable()
 
+    @app.get("/metrics/assistant")
+    def metrics_assistant():
+        try:
+            t = dash.utc(now())
+            rows, _ = dash.read_events(store, t - timedelta(hours=24))
+            return JSONResponse(dash.assistant_payload(rows, t - timedelta(hours=24), rates, settings.llm_model,
+                                                       settings.stt_provider, settings.tts_provider))
+        except Exception:
+            return _unavailable()
+
     @app.get("/metrics/calls")
     def metrics_calls(request: Request):
         try:

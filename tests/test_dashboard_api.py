@@ -691,3 +691,23 @@ def test_calls_list_has_ended_reason_type_model_and_id_filter(client):
     part = client.get("/metrics/calls", params={"since": "7d", "call_id": HAPPY[-6:]}).json()
     assert [r["call_id"] for r in part] == [HAPPY]
     assert client.get("/metrics/calls", params={"since": "7d", "call_id": "x" * 5}).json() == []
+
+
+def test_call_detail_has_cost_breakdown_and_latency_summary(client):
+    d = client.get(f"/metrics/calls/{HAPPY}").json()
+    cb, ls = d["cost_breakdown"], d["latency_summary"]
+    assert [i["key"] for i in cb["items"]] == ["stt", "llm", "tts", "platform"]
+    assert cb["items"][0]["usd"] is not None and cb["items"][1]["usd"] is None  # llm rate unset in RATES
+    assert cb["complete"] is False
+    assert ls["turns"] == 3 and ls["avg_turn_ms"] == pytest.approx((800 + 1200 + 900) / 3)
+    assert [c["key"] for c in ls["components"]][-1] == "transport" and ls["components"][-1]["avg_ms"] is None
+
+
+def test_assistant_endpoint_shape(client):
+    r = client.get("/metrics/assistant")
+    assert r.status_code == 200
+    a = r.json()
+    assert a["name"] == "David"
+    assert set(a) >= {"per_minute_cost_usd", "avg_latency_ms", "transcriber", "model", "voice"}
+    assert a["model"]["model"] == SETTINGS.llm_model and a["transcriber"]["provider"] and a["voice"]["provider"]
+    assert a["per_minute_cost_usd"] is None or a["per_minute_cost_usd"] >= 0

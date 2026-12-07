@@ -702,3 +702,38 @@ def test_recent_calls_rows_carry_flags_and_counts():
     row = recent_calls(_detail_events())[0]
     assert row.validation_failures == 2 and row.max_latency_ms == 2100.0
     assert set(row.flags) == {"slow_turns", "validation_failures"}
+
+
+def test_call_detail_cost_breakdown_unset_rates_are_none_not_zero():
+    d = m.call_detail(_detail_events(), "call_aaaaaaaaaaaa", CostRates())
+    cb = d["cost_breakdown"]
+    items = {i["key"]: i for i in cb["items"]}
+    assert list(items) == ["stt", "llm", "tts", "platform"]
+    assert items["stt"]["usd"] == pytest.approx(0.5 * 0.0077) and items["stt"]["detail"]["audio_s"] == 30.0
+    assert items["llm"]["usd"] is None and items["llm"]["detail"] == {
+        "prompt_tokens": 1000, "cached_tokens": 200, "completion_tokens": 100}
+    assert items["tts"]["usd"] is None and items["tts"]["detail"]["characters"] == 500
+    assert items["platform"]["usd"] is None and items["platform"]["detail"]["minutes"] == pytest.approx(1.0)
+    assert cb["complete"] is False and cb["total_usd"] == pytest.approx(0.5 * 0.0077)
+
+
+def test_call_detail_cost_breakdown_sums_and_percentages():
+    rates = CostRates(deepgram_per_audio_minute=0.01, tts_per_1k_chars=0.02, llm_input_per_mtok=3.0,
+                      llm_output_per_mtok=15.0, llm_cached_input_per_mtok=0.3, livekit_per_agent_minute=0.05)
+    cb = m.call_detail(_detail_events(), "call_aaaaaaaaaaaa", rates)["cost_breakdown"]
+    assert cb["complete"] is True
+    assert sum(i["usd"] for i in cb["items"]) == pytest.approx(cb["total_usd"])
+    assert sum(i["pct"] for i in cb["items"]) == pytest.approx(100.0)
+    assert cb["total_usd"] == pytest.approx(
+        m.call_detail(_detail_events(), "call_aaaaaaaaaaaa", rates)["stats"]["est_cost_usd"])
+
+
+def test_call_detail_latency_summary_components_and_transport_none():
+    cid = "call_aaaaaaaaaaaa"
+    evs = _detail_events(cid) + [ev(cid, t.TURN_METRICS, 12, kind="eou", transcription_delay_ms=120.0)]
+    ls = m.call_detail(evs, cid)["latency_summary"]
+    assert ls["turns"] == 2 and ls["avg_turn_ms"] == pytest.approx(1500.0)
+    comps = {c["key"]: c["avg_ms"] for c in ls["components"]}
+    assert list(comps) == ["transcriber", "endpointing", "llm", "voice", "transport"]
+    assert comps["endpointing"] == 300.0 and comps["llm"] == 420.0 and comps["voice"] == 180.0
+    assert comps["transport"] is None
