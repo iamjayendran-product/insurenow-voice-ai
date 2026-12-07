@@ -1,0 +1,21 @@
+# HTTPS (automatic certificates) and a login in front of everything except the call page.
+# Public: the call page, its scripts and styles, /token (issues a room token) and /healthz.
+# Everything else, including /admin.html, /dashboard.html, /claims, /callbacks, /metrics/*
+# (which serves transcripts) and /evals/*, needs the staff login.
+{$DOMAIN} {
+	encode gzip
+
+	@public {
+		path / /index.html /app.js /render.js /config.js /style.css /glass.css /call.css /logo.svg /favicon.svg /mock.js /token /healthz
+	}
+	handle @public {
+		reverse_proxy api:8000
+	}
+
+	handle {
+		basic_auth {
+			{$STAFF_USER} {$STAFF_PASSWORD_HASH}
+		}
+		reverse_proxy api:8000
+	}
+}

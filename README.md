@@ -86,6 +86,17 @@ uv run python -m evals.run_evals  # release gate against the real agent
 - Exit codes: 0 release PASS, 1 a hard gate failed, 2 nothing evaluated, 3 partial or stale run. Hard gates are any compliance violation, any missed danger escalation, and field accuracy under 98%.
 - The compliance matcher has a `KNOWN_GAPS` list in `evals/judges.py` of phrasings it does not catch. Those are left to the LLM judge, so run with `--llm-judge` before a release.
 
+## Deploy (one VM, Docker Compose)
+
+Runs the API, the agent worker and Caddy (automatic HTTPS) on one machine. Both processes share one Docker volume for the SQLite file, so this needs a single host (a small VM or Fly.io machine, 1 GB RAM is enough).
+
+1. Point a DNS record for your domain at the VM and open ports 80 and 443.
+2. `cp .env.example .env` and fill in the LiveKit, Deepgram, Cartesia and Anthropic keys, plus `DOMAIN`, `STAFF_USER` and `STAFF_PASSWORD_HASH` (make the hash with `docker run --rm caddy caddy hash-password`, and keep it in single quotes).
+3. `docker compose up -d --build`. The first build downloads the voice models.
+4. Open `https://<your domain>/` to place a call. `/admin.html`, `/dashboard.html`, `/claims`, `/callbacks`, `/metrics/*` (which serves transcripts) and `/evals/*` ask for the staff login (`deploy/Caddyfile`); only the call page and `/token` are public.
+
+Back up the `data` volume: it holds claims and call transcripts. Decide how long to keep transcripts before taking real calls. Scaling past one machine needs Postgres (see Extending).
+
 ## Privacy
 
 Licence, phone and policy numbers are masked in logs, events and every API response except `/metrics/calls/{id}/content`. That endpoint serves the call's transcript, tool calls and the claim values as the caller said them (the Transcripts, Messages and Structured Outputs tabs). They are saved when `RECORD_CALLS` is on (the default), in their own tables, never in events or logs, and David tells the caller the conversation text is saved. **The API has no authentication**: keep it on localhost. No audio is stored. Claim rows in SQLite hold the values as given, so treat `insurenow.db` as sensitive.

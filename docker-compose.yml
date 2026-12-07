@@ -1,0 +1,43 @@
+# API + agent worker + HTTPS front door. See "Deploy" in the README.
+services:
+  api:
+    build: .
+    env_file: .env
+    environment:
+      DB_PATH: /data/insurenow.db
+    volumes:
+      - data:/data
+    restart: unless-stopped
+    expose: ["8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/healthz')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  worker:
+    build: .
+    command: ["uv", "run", "python", "-m", "insurenow.worker", "start"]
+    env_file: .env
+    environment:
+      DB_PATH: /data/insurenow.db
+    volumes:
+      - data:/data          # same volume as the API: both write the one SQLite file
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+      STAFF_USER: ${STAFF_USER:?set STAFF_USER in .env}
+      STAFF_PASSWORD_HASH: ${STAFF_PASSWORD_HASH:?set STAFF_PASSWORD_HASH in .env}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on: [api]
+    restart: unless-stopped
+
+volumes:
+  data:
+  caddy_data:
