@@ -6,3 +6,6 @@ __pycache__/
 node_modules/
 .superpowers/
 *.log
+*.db-shm
+*.db-wal
+.superpowers/
