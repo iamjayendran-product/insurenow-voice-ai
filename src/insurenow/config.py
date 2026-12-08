@@ -16,6 +16,9 @@ class Settings:
     tts_provider: str = "cartesia"
     db_path: str = "insurenow.db"
     record_calls: bool = True
+    staff_user: str | None = None        # staff login for admin, dashboard and the data APIs
+    staff_password: str | None = None
+    require_login: bool = False          # True on Railway: without a login the private pages fail closed
 
 
 def _required(env: Mapping[str, str], name: str) -> str:
@@ -36,4 +39,8 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         tts_provider=env.get("TTS_PROVIDER") or "cartesia",
         db_path=env.get("DB_PATH") or "insurenow.db",
         record_calls=(env.get("RECORD_CALLS") or "1").strip().lower() not in {"0", "false", "no", "off"},
+        staff_user=env.get("STAFF_USER") or None,
+        staff_password=env.get("STAFF_PASSWORD") or None,
+        require_login=bool(env.get("RAILWAY_ENVIRONMENT"))
+        or (env.get("REQUIRE_STAFF_LOGIN") or "").strip().lower() in {"1", "true", "yes", "on"},
     )

@@ -13,6 +13,8 @@ Run: uvicorn insurenow.api:app_factory --factory
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import os
 import re
 import secrets
@@ -40,6 +42,43 @@ def _clean_name(name: str | None) -> str:
     return cleaned or "Caller"
 
 
+# The only paths a caller needs: the call page, its assets, a room token and the health check.
+# Everything else (admin, dashboard, claims, callbacks, /metrics/* with transcripts, /evals/*,
+# the OpenAPI docs) is staff-only. Exact matches on the decoded path: anything unlisted is private.
+PUBLIC_PATHS = frozenset({
+    "/", "/index.html", "/app.js", "/render.js", "/config.js", "/mock.js", "/style.css", "/glass.css",
+    "/call.css", "/logo.svg", "/favicon.svg", "/token", "/healthz",
+})
+
+
+def _install_staff_login(app: FastAPI, settings: Settings) -> None:
+    """HTTP Basic login for everything but PUBLIC_PATHS. On when a login is configured or
+    required; required with none configured, private paths answer 503 (fail closed)."""
+    user, password = settings.staff_user, settings.staff_password
+    configured = bool(user and password)
+    if not (configured or settings.require_login):
+        return  # local development: open, as before
+    expected = f"{user}:{password}".encode() if configured else b""
+
+    @app.middleware("http")
+    async def staff_login(request: Request, call_next):
+        if request.scope.get("path") in PUBLIC_PATHS:
+            return await call_next(request)
+        if not configured:
+            return JSONResponse({"detail": "Staff login is not configured"}, status_code=503)
+        auth = request.headers.get("authorization", "")
+        given = b""
+        if auth[:6].lower() == "basic ":
+            try:
+                given = base64.b64decode(auth[6:].strip(), validate=True)
+            except (binascii.Error, ValueError):
+                given = b""
+        if not given or not secrets.compare_digest(given, expected):
+            return JSONResponse({"detail": "Login required"}, status_code=401,
+                                headers={"WWW-Authenticate": 'Basic realm="InsureNow staff", charset="UTF-8"'})
+        return await call_next(request)
+
+
 def create_app(
     settings: Settings | None = None,
     store: ClaimStore | None = None,
@@ -60,6 +99,7 @@ def create_app(
         seed_policies(sqlite)
         store = sqlite
     app = FastAPI(title="InsureNow API")
+    _install_staff_login(app, settings)
 
     @app.get("/healthz")
     def healthz() -> dict:

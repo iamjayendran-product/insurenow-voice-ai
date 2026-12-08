@@ -46,3 +46,14 @@ def test_record_calls_defaults_on():
 @pytest.mark.parametrize("raw", ["0", "false", "No", "OFF"])
 def test_record_calls_can_be_disabled(raw):
     assert load_settings({**CREDS, "RECORD_CALLS": raw}).record_calls is False
+
+
+def test_staff_login_defaults_off_locally():
+    s = load_settings(CREDS)
+    assert s.staff_user is None and s.staff_password is None and s.require_login is False
+
+
+def test_staff_login_from_env_and_required_on_railway():
+    s = load_settings({**CREDS, "STAFF_USER": "staff", "STAFF_PASSWORD": "pw", "RAILWAY_ENVIRONMENT": "production"})
+    assert (s.staff_user, s.staff_password, s.require_login) == ("staff", "pw", True)
+    assert load_settings({**CREDS, "REQUIRE_STAFF_LOGIN": "1"}).require_login is True

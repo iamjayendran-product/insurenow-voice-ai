@@ -86,6 +86,18 @@ uv run python -m evals.run_evals  # release gate against the real agent
 - Exit codes: 0 release PASS, 1 a hard gate failed, 2 nothing evaluated, 3 partial or stale run. Hard gates are any compliance violation, any missed danger escalation, and field accuracy under 98%.
 - The compliance matcher has a `KNOWN_GAPS` list in `evals/judges.py` of phrasings it does not catch. Those are left to the LLM judge, so run with `--llm-judge` before a release.
 
+## Deploy on Railway (one service)
+
+`railway.json` builds the `Dockerfile` and starts `deploy/railway_start.py`, which runs the API and the agent worker in one container (a Railway volume attaches to one service, and both processes write the same SQLite file). If either process stops, the container exits and Railway restarts it.
+
+1. In Railway: **New Project → Deploy from GitHub repo** → `insurenow-voice-ai`, and pick the branch.
+2. On the service, **add a volume** mounted at `/data`. The launcher puts the database there (`/data/insurenow.db`) whatever `DB_PATH` says. Without a volume the database is wiped on every redeploy.
+3. Add **variables**: `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `DEEPGRAM_API_KEY`, `CARTESIA_API_KEY`, `ANTHROPIC_API_KEY`, `STAFF_USER`, `STAFF_PASSWORD` (a long random password), and optionally `LLM_MODEL` and the `COST_*` rates. Do not set `PORT`: Railway sets it.
+4. **Settings → Networking → Generate Domain** (or add your own). Railway serves it over HTTPS, which the microphone needs.
+5. Deploy. Check that `/healthz` answers, that `/` places a call, and that `/dashboard.html` asks for the staff login.
+
+On Railway the staff login is required (`RAILWAY_ENVIRONMENT` is set): only the call page, its assets, `/token` and `/healthz` are public. If `STAFF_USER` or `STAFF_PASSWORD` is missing, every other page answers 503 rather than opening up. Keep one replica: a second one would have its own disk and its own worker.
+
 ## Deploy (one VM, Docker Compose)
 
 Runs the API, the agent worker and Caddy (automatic HTTPS) on one machine. Both processes share one Docker volume for the SQLite file, so this needs a single host (a small VM or Fly.io machine, 1 GB RAM is enough).
