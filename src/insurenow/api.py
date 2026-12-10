@@ -31,6 +31,7 @@ from . import dashboard as dash
 from .config import Settings, load_settings
 from .metrics import CostRates, Targets, load_cost_rates
 from .pii import mask_pii_fields
+from .ratelimit import SlidingWindow, client_ip
 from .store import ClaimStore, SqliteClaimStore, seed_policies
 
 DEFAULT_STATIC_DIR = Path(__file__).resolve().parents[2] / "web"
@@ -105,8 +106,19 @@ def create_app(
     def healthz() -> dict:
         return {"status": "ok"}
 
+    per_ip = SlidingWindow(settings.token_per_ip, settings.token_window_s)
+    overall = SlidingWindow(settings.token_global, settings.token_window_s)
+
     @app.get("/token")
-    def token(name: str | None = None) -> dict:
+    def token(request: Request, name: str | None = None):
+        ip = client_ip(request.headers.get("x-forwarded-for"),
+                       request.client.host if request.client else None)
+        wait = per_ip.check(ip)
+        if wait is None:
+            wait = overall.check("*")
+        if wait is not None:
+            return JSONResponse({"detail": "Too many calls started. Please try again later."},
+                                status_code=429, headers={"Retry-After": str(int(wait))})
         room = f"claim-{secrets.token_hex(4)}"
         identity = f"caller-{secrets.token_hex(4)}"
         jwt = (

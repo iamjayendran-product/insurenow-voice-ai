@@ -57,6 +57,14 @@ def make_publisher(ctx: JobContext):
     return publish
 
 
+CAP_GOODBYE = ("I'm sorry, we've reached the time limit for this call. "
+               "Please call back or use the claim page if we haven't finished. Goodbye.")
+
+
+async def _cancel(task: asyncio.Task) -> None:
+    task.cancel()
+
+
 # No agent_name: automatic dispatch, so the dev worker joins every room.
 @server.rtc_session()
 async def entrypoint(ctx: JobContext) -> None:
@@ -98,6 +106,17 @@ async def entrypoint(ctx: JobContext) -> None:
     await greeting.wait_for_playout()
     flow.mark_consent_given()  # the processing / no-recording notice has been played
     await agent.publish()
+
+    if settings.max_call_seconds > 0:
+        async def _cap() -> None:
+            await asyncio.sleep(settings.max_call_seconds)
+            logging.getLogger(__name__).info("call hit the %ss cap, ending it", settings.max_call_seconds)
+            try:
+                await session.say(CAP_GOODBYE, allow_interruptions=False).wait_for_playout()
+            finally:
+                ctx.shutdown(reason="max call duration")
+        cap_task = asyncio.create_task(_cap())
+        ctx.add_shutdown_callback(lambda: _cancel(cap_task))
 
 
 if __name__ == "__main__":

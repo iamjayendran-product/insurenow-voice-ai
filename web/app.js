@@ -65,6 +65,7 @@ async function startLive() {
   let creds;
   try {
     const res = await fetch(`/token?name=${encodeURIComponent(nameEl.value.trim())}`);
+    if (res.status === 429) return stale() || fail("Too many calls have been started. Please wait a few minutes and try again.");
     if (!res.ok) throw new Error(String(res.status));
     creds = await res.json();
     const note = document.getElementById("rec-note");

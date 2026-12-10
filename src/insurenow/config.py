@@ -19,6 +19,10 @@ class Settings:
     staff_user: str | None = None        # staff login for admin, dashboard and the data APIs
     staff_password: str | None = None
     require_login: bool = False          # True on Railway: without a login the private pages fail closed
+    token_per_ip: int = 5                # /token requests allowed per IP per token_window_s (0 = off)
+    token_global: int = 60               # /token requests allowed overall per token_window_s (0 = off)
+    token_window_s: int = 600
+    max_call_seconds: int = 300          # the worker ends a call after this long (0 = no cap)
 
 
 def _required(env: Mapping[str, str], name: str) -> str:
@@ -26,6 +30,16 @@ def _required(env: Mapping[str, str], name: str) -> str:
     if not value:
         raise ValueError(f"Missing required environment variable: {name}")
     return value
+
+
+def _int(env: Mapping[str, str], name: str, default: int) -> int:
+    raw = (env.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        raise ValueError(f"{name} must be a whole number, got {raw!r}") from None
 
 
 def load_settings(env: Mapping[str, str] | None = None) -> Settings:
@@ -41,6 +55,10 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         record_calls=(env.get("RECORD_CALLS") or "1").strip().lower() not in {"0", "false", "no", "off"},
         staff_user=env.get("STAFF_USER") or None,
         staff_password=env.get("STAFF_PASSWORD") or None,
+        token_per_ip=_int(env, "TOKEN_RATE_PER_IP", 5),
+        token_global=_int(env, "TOKEN_RATE_GLOBAL", 60),
+        token_window_s=_int(env, "TOKEN_RATE_WINDOW_S", 600) or 600,
+        max_call_seconds=_int(env, "MAX_CALL_SECONDS", 300),
         require_login=bool(env.get("RAILWAY_ENVIRONMENT"))
         or (env.get("REQUIRE_STAFF_LOGIN") or "").strip().lower() in {"1", "true", "yes", "on"},
     )
