@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
-  <title>InsureNow VoiceAI Agent - Claims assistant</title>
+  <title>InsureNow VoiceAI Agent - Call</title>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="glass.css">
   <link rel="stylesheet" href="call.css">
@@ -14,7 +14,7 @@
   <div class="bg" aria-hidden="true"><i></i><i></i><i></i></div>
   <a class="skip" href="#main">Skip to content</a>
   <header class="site">
-    <div class="brand"><span class="logo" aria-hidden="true"></span><div><h1>InsureNow <span>VoiceAI Agent</span></h1><p class="sub">Claims assistant</p></div></div>
+    <div class="brand"><span class="logo" aria-hidden="true"></span><div><h1>InsureNow <span>VoiceAI Agent</span></h1></div></div>
     <nav aria-label="Pages">
       <a href="/index.html" aria-current="page">Call</a>
       <a href="/admin.html">Admin</a>
@@ -24,7 +24,7 @@
 
   <main id="main" class="call">
     <section class="stage" aria-label="Call with David">
-      <h2 class="agent-name">David <span class="agent-role">InsureNow AI assistant</span></h2>
+      <h2 class="agent-name">David<span class="sr-only"> -</span> <span class="agent-role">VoiceAI agent</span></h2>
       <span id="status" class="pill" data-status="idle" role="status">Idle</span>
       <span id="mock-note" class="mock" hidden>Demo replay (no live call)</span>
       <canvas id="orb" width="660" height="660" aria-hidden="true"></canvas>
@@ -32,7 +32,7 @@
 
       <div class="name-row">
         <label for="name">Your name (optional)</label>
-        <input id="name" type="text" maxlength="40" autocomplete="name" placeholder="e.g. Rajesh">
+        <input id="name" type="text" maxlength="40" autocomplete="name" placeholder="e.g. Victor">
       </div>
 
       <div class="dial">

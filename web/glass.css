@@ -252,9 +252,9 @@ body.theme-glass.admin-page, body.theme-glass.dashboard-page {
 :is(.admin-page, .dashboard-page) :is(.col, .panel, .site, .overall, .table-wrap) {
   -webkit-backdrop-filter: blur(30px) saturate(130%); backdrop-filter: blur(30px) saturate(130%); }
 :is(.admin-page, .dashboard-page) .panel { border-radius: 24px; padding: .85rem 1rem; }
-:is(.admin-page, .dashboard-page) .site { border-radius: 999px; }
-:is(.admin-page, .dashboard-page) .site nav a { border-radius: 999px; }
-:is(.admin-page, .dashboard-page) .site nav a[aria-current="page"] { background: rgba(255, 255, 255, .14); color: var(--accent); }
+.theme-glass .site { border-radius: 999px; }
+.theme-glass .site nav a { border-radius: 999px; }
+.theme-glass .site nav a[aria-current="page"] { background: rgba(255, 255, 255, .14); color: var(--accent); }
 :is(.admin-page, .dashboard-page) :is(button:not(.round), select, input[type=text], #call-search, .chip, .tabs a, .badge, .mock) { border-radius: 999px; }
 :is(.admin-page, .dashboard-page) .overall { border-radius: 20px; }
 :is(.admin-page, .dashboard-page) :is(.tile, .stat) { border-radius: 18px; padding: .6rem .8rem; }
@@ -294,15 +294,15 @@ body.theme-glass.admin-page, body.theme-glass.dashboard-page {
 }
 @media (max-width: 640px) {
   /* floating pill navigation at the bottom, as in the reference */
-  body.theme-glass:is(.admin-page, .dashboard-page) .site { background: none; border: 0; box-shadow: none;
+  body.theme-glass .site { background: none; border: 0; box-shadow: none;
     -webkit-backdrop-filter: none; backdrop-filter: none; }
-  :is(.admin-page, .dashboard-page) .site nav { position: fixed; z-index: 30; left: 50%; transform: translateX(-50%);
+  .theme-glass .site nav { position: fixed; z-index: 30; left: 50%; transform: translateX(-50%);
     bottom: calc(.7rem + env(safe-area-inset-bottom)); padding: .35rem; border-radius: 999px; gap: .2rem;
     background: rgba(40, 24, 18, .72); border: 1px solid var(--glass-border); box-shadow: 0 12px 30px rgba(0, 0, 0, .5);
     -webkit-backdrop-filter: blur(24px) saturate(140%); backdrop-filter: blur(24px) saturate(140%); }
-  body.theme-glass:is(.admin-page, .dashboard-page) .site nav a { padding: .6rem 1.15rem; opacity: .85; }
-  body.theme-glass:is(.admin-page, .dashboard-page) .site nav a[aria-current="page"] { opacity: 1; }
-  body.theme-glass:is(.admin-page, .dashboard-page) main { padding-bottom: calc(5rem + env(safe-area-inset-bottom)); }
+  body.theme-glass .site nav a { padding: .6rem 1.15rem; opacity: .85; }
+  body.theme-glass .site nav a[aria-current="page"] { opacity: 1; }
+  body.theme-glass main { padding-bottom: calc(5rem + env(safe-area-inset-bottom)); }
   body.theme-glass.admin-page .admin tr { border-radius: 20px; padding: .35rem .9rem; }
 }
 @media (prefers-reduced-motion: reduce) { .admin-page .bg i, .dashboard-page .bg i { animation: none; } }

@@ -3,7 +3,9 @@
 
 .stage { display: flex; flex-direction: column; align-items: center; text-align: center; min-width: 0; }
 .agent-name { margin: 0; font-size: 1rem; font-weight: 500; }
-.agent-role { display: block; color: var(--muted); font-size: .75rem; font-weight: 400; margin-bottom: .45rem; }
+.agent-role { color: var(--muted); font-weight: 300; }
+.agent-role::before { content: "- "; }
+.agent-name { margin-bottom: .45rem; }
 .call-page .mock { margin-top: .5rem; }
 .call-page .pill { font-size: .68rem; font-weight: 400; padding: .2rem .75rem; }
 #orb { width: min(80vw, 340px, 40dvh); min-width: 200px; aspect-ratio: 1; flex: none; }
@@ -93,8 +95,9 @@ body.in-call .name-row { display: none; }
 .call-page .error { max-width: 640px; margin: 0 auto 1rem; text-align: center; }
 
 @media (max-width: 640px) {
+  #orb { width: min(76vw, 340px, 34dvh); min-width: 170px; }
   /* the call controls stay on the first screen, under the header */
-  .call-page .stage { min-height: calc(100dvh - 120px); }
+  .call-page .stage { min-height: calc(100dvh - 9rem - env(safe-area-inset-bottom)); }
   .call-page .dial { margin-top: auto; }
 }
 @media (prefers-reduced-motion: reduce) {
