@@ -160,7 +160,7 @@ def test_pages_use_glass_theme_brand_and_logo(client, name):
     html = client.get("/" + name).text
     assert 'href="glass.css"' in html
     assert "theme-glass" in html
-    assert "<h1>InsureNow</h1>" in html and "Insure Now" not in html
+    assert "<h1>InsureNow <span>VoiceAI Agent</span></h1>" in html and "Insure Now" not in html
     assert 'class="logo"' in html and 'href="favicon.svg"' in html
 
 

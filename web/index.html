@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
-  <title>InsureNow - Claims assistant</title>
+  <title>InsureNow VoiceAI Agent - Claims assistant</title>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="glass.css">
   <link rel="stylesheet" href="call.css">
@@ -14,7 +14,7 @@
   <div class="bg" aria-hidden="true"><i></i><i></i><i></i></div>
   <a class="skip" href="#main">Skip to content</a>
   <header class="site">
-    <div class="brand"><span class="logo" aria-hidden="true"></span><div><h1>InsureNow</h1><p class="sub">Claims assistant</p></div></div>
+    <div class="brand"><span class="logo" aria-hidden="true"></span><div><h1>InsureNow <span>VoiceAI Agent</span></h1><p class="sub">Claims assistant</p></div></div>
     <nav aria-label="Pages">
       <a href="/index.html" aria-current="page">Call</a>
       <a href="/admin.html">Admin</a>
@@ -56,18 +56,18 @@
     <p id="error" class="error" role="alert" aria-live="assertive" hidden></p>
 
     <div class="cols">
-      <section class="col glass" aria-labelledby="t-h">
-        <h2 id="t-h">Conversation</h2>
+      <details class="col glass fold" id="conv-box">
+        <summary><h2 id="t-h">Conversation</h2></summary>
         <div id="transcript" class="transcript" aria-label="Conversation transcript" tabindex="0">
         </div>
         <div id="t-live" class="sr-only" role="log" aria-live="polite" aria-relevant="additions"></div>
         <p id="rec-note" class="hint" hidden>Your conversation text is saved with your claim. No audio is recorded.</p>
         <p id="t-empty" class="hint">Press Start call and allow microphone access. David will greet you.</p>
-      </section>
-      <section class="col glass" aria-labelledby="c-h">
-        <h2 id="c-h">Your claim</h2>
+      </details>
+      <details class="col glass fold" id="claim-box">
+        <summary><h2 id="c-h">Your claim</h2></summary>
         <div id="claim" class="claim"></div>
-      </section>
+      </details>
     </div>
   </main>
   <div id="audio-sink" aria-hidden="true"></div>

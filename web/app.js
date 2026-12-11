@@ -11,6 +11,12 @@ const CAPTION_IDLE = captionEl.textContent;
 const panel = buildPanel($("claim"));
 const transcript = createTranscript($("transcript"), $("t-live"));
 
+// The two panels stay closed until there is something to show, then open once.
+for (const [box, target] of [["conv-box", "transcript"], ["claim-box", "claim"]]) {
+  new MutationObserver((_, seen) => { $(box).open = true; seen.disconnect(); })
+    .observe($(target), { childList: true, subtree: true, attributes: true, characterData: true });
+}
+
 const mockMode = new URLSearchParams(location.search).get("mock");
 
 const turn = (id, role, text, final) => {

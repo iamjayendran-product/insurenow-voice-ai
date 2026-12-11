@@ -1,8 +1,8 @@
-/* One theme for every page (call, admin, dashboard): deep teal canvas, drifting warm light,
+/* One theme for every page (call, admin, dashboard): dark canvas, drifting warm light,
    frosted glass, orange accent. Loaded after style.css (and dashboard.css), scoped to body.theme-glass. */
 
 body.theme-glass {
-  --bg: #0b1c21; --text: #fff; --muted: rgba(255, 255, 255, .66);
+  --bg: #0a0706; --text: #fff; --muted: rgba(255, 255, 255, .66);
   --surface: rgba(255, 255, 255, .09); --border: rgba(255, 255, 255, .16);
   --accent: #ff8a3d; --accent-text: #240d02;
   --ok: #7be0ad; --danger: #ff8f85;
@@ -17,7 +17,7 @@ body.theme-glass {
   --flash: rgba(255, 138, 61, .38);
   --start: #ff8a3d; --start-2: #e8541f;      /* start call */
   --end: #f0443a; --end-2: #b81f1c;          /* end call, muted */
-  --pop: #17262b;                            /* opaque surface for tooltips and menus */
+  --pop: #1d120d;                            /* opaque surface for tooltips and menus */
   color-scheme: dark;
   min-height: 100vh; min-height: 100dvh;
   background-color: var(--bg);
@@ -29,16 +29,12 @@ body.theme-glass {
 .bg { position: fixed; inset: 0; overflow: hidden; z-index: -1; pointer-events: none; background: var(--bg); }
 .bg i { position: absolute; border-radius: 50%; filter: blur(80px); will-change: transform; animation: drift 20s ease-in-out infinite alternate; }
 .bg i:nth-child(1) { width: 70vmax; height: 55vmax; left: -28vmax; top: 22%; background: #e4531f; opacity: .6; }
-.bg i:nth-child(2) { width: 55vmax; height: 55vmax; right: -22vmax; top: -14vmax; background: #17565f; animation-delay: -7s; }
+.bg i:nth-child(2) { width: 55vmax; height: 55vmax; right: -22vmax; top: -14vmax; background: #a83c10; animation-delay: -7s; }
 .bg i:nth-child(3) { width: 45vmax; height: 45vmax; right: -14vmax; bottom: -14vmax; background: #a8231c; opacity: .6; animation-delay: -12s; }
 @keyframes drift { to { transform: translate(6vmax, -5vmax) scale(1.15); } }
-/* call page (live and demo replay): warm only, no teal */
+/* call page (live and demo replay) */
 body.theme-glass.call-page { --bg: #17090a; --pop: #2a1512; }
 .call-page .bg i:nth-child(2) { background: #8a3a14; }
-/* data pages: deep teal only, calm so tables and charts stay readable */
-.admin-page .bg i, .dashboard-page .bg i { animation: none; background: #17565f; opacity: .55; }
-.admin-page .bg i:nth-child(1), .dashboard-page .bg i:nth-child(1) { background: #10454e; }
-.admin-page .bg i:nth-child(3), .dashboard-page .bg i:nth-child(3) { background: #0f3d49; }
 
 /* ---- glass surfaces ------------------------------------------------------- */
 .theme-glass .glass, .theme-glass .site, .theme-glass .col, .theme-glass .panel,
@@ -133,7 +129,7 @@ body.theme-glass.call-page { --bg: #17090a; --pop: #2a1512; }
 .theme-glass .dash {
   --ink: var(--text); --ink-2: var(--muted);
   --grid: rgba(255, 255, 255, .1); --axis: rgba(255, 255, 255, .3);
-  --s1: #ff8a3d; --s2: #4fc3c8; --s3: #ffd08a;
+  --s1: #ff8a3d; --s2: #f5efe9; --s3: #ffd08a;
   --good: #5fd39a; --good-ink: #8ee8bb; --warn: #ffc857; --warn-ink: #ffdb8f;
   --crit: #ff6b5e; --crit-ink: #ffaaa1; --nodata: #a8b4b8;
   --track: rgba(255, 255, 255, .14); --chip-bg: rgba(255, 255, 255, .07);
@@ -166,14 +162,120 @@ body.theme-glass.call-page { --bg: #17090a; --pop: #2a1512; }
 .theme-glass .ref-card { border: 1px solid var(--ok); }
 .theme-glass .banner.emergency { border: 1px solid var(--danger); }
 
+/* ---- slim and sharp: lighter weights, tighter spacing, smaller radii ----------------------- */
+body.theme-glass { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI Variable", "Segoe UI", Roboto, sans-serif;
+  font-size: 14px; line-height: 1.4; font-weight: 400; -moz-osx-font-smoothing: grayscale; }
+.theme-glass h2 { font-size: .85rem; font-weight: 500; letter-spacing: .01em; }
+.theme-glass h3, .theme-glass .tile-label, .theme-glass .stat h3 { font-weight: 400; font-size: .76rem; }
+.theme-glass h4 { font-weight: 500; }
+.theme-glass .site { padding: .35rem .9rem; border-radius: 14px; }
+.theme-glass .logo { width: 22px; height: 22px; color: var(--accent); }
+.theme-glass .brand h1 { font-size: .95rem; font-weight: 600; letter-spacing: -.005em; }
+.theme-glass .brand h1 span { font-weight: 300; color: var(--muted); }
+.theme-glass .sub { font-size: .7rem; }
+.theme-glass .site nav a { font-weight: 500; font-size: .82rem; padding: .25rem .7rem; border-radius: 8px; }
+.theme-glass main { padding-top: .9rem; }
+.theme-glass .col, .theme-glass .panel { border-radius: 12px; padding: .7rem .85rem; }
+.theme-glass .table-wrap, .theme-glass .overall { border-radius: 10px; }
+.theme-glass .panel, .theme-glass .grid2 > .panel { margin-bottom: .6rem; }
+.theme-glass .grid2 { gap: .6rem; align-items: start; }
+.theme-glass button:not(.round), .theme-glass select { padding: .28rem .75rem; border-radius: 8px; font-size: .8rem; font-weight: 500; }
+.theme-glass input[type=text], .theme-glass #call-search { padding: .4rem .75rem; border-radius: 8px; }
+.theme-glass .controls, .theme-glass .toolbar, .theme-glass .dash .toolbar { gap: .5rem; margin-bottom: .6rem; font-size: .8rem; }
+.theme-glass .dash .toolbar label { font-weight: 400; color: var(--muted); }
+.theme-glass .dash .tabs { margin-bottom: .6rem; }
+.theme-glass .dash .tabs a { font-weight: 500; font-size: .8rem; padding: .25rem .8rem; border-radius: 8px; }
+.theme-glass .chip { font-weight: 500; font-size: .72rem; padding: .18rem .55rem; }
+.theme-glass .overall { padding: .45rem .75rem; font-weight: 400; border-left-width: 3px; }
+.theme-glass .overall .badge { font-size: .76rem; }
+.theme-glass .badge, .theme-glass .opill, .theme-glass .flag-chip { font-weight: 500; border-width: 1px; font-size: .68rem; }
+
+/* dashboard density */
+.theme-glass .tiles { grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr)); gap: .4rem; }
+.theme-glass .stats { gap: .4rem; }
+.theme-glass .tile, .theme-glass .stat { border-radius: 8px; padding: .45rem .6rem; }
+.theme-glass .tile-label, .theme-glass .stat h3 { margin: 0; }
+.theme-glass .tile-value, .theme-glass .stat-value, .theme-glass .stats.compact .stat-value {
+  font-size: 1.3rem; font-weight: 300; letter-spacing: -.01em; margin: .1rem 0 .2rem; font-variant-numeric: tabular-nums; }
+.theme-glass .tile-note, .theme-glass .note, .theme-glass .hint, .theme-glass .axis-note { font-size: .72rem; }
+.theme-glass .bar-label, .theme-glass .bar-value, .theme-glass .legend { font-size: .75rem; }
+.theme-glass .bars { gap: .25rem; }
+.theme-glass .bar-track, .theme-glass .bar-fill { height: 7px; }
+.theme-glass .bar-fill { border-radius: 0 3px 3px 0; }
+.theme-glass .meter { height: 6px; }
+.theme-glass .data-table, .theme-glass .calls, .theme-glass table { font-size: .76rem; }
+.theme-glass th { font-weight: 500; font-size: .7rem; text-transform: uppercase; letter-spacing: .05em; }
+.theme-glass th, .theme-glass td { padding: .32rem .55rem; font-variant-numeric: tabular-nums; }
+.theme-glass .call-row { border-radius: 8px; padding: .4rem .6rem; gap: .1rem; }
+.theme-glass .call-row-meta, .theme-glass .call-row-reason, .theme-glass .call-row-cols { font-size: .72rem; font-weight: 400; }
+.theme-glass .cd-title h2 { font-size: 1rem; }
+.theme-glass .cd-meta dd, .theme-glass .outcome, .theme-glass .fs, .theme-glass .turn-val, .theme-glass .cost-val { font-weight: 500; }
+.theme-glass .cd-meta dt { font-weight: 400; font-size: .68rem; }
+.theme-glass .cd-tab { font-weight: 500; font-size: .78rem; padding: .35rem .6rem; }
+.theme-glass .bubble, .theme-glass .msg, .theme-glass .flag, .theme-glass .cd-clear, .theme-glass .cd-nosuccess { border-radius: 8px; padding: .4rem .65rem; font-weight: 400; }
+.theme-glass .assistant-head { gap: .6rem 2rem; margin: .4rem 0 .5rem; }
+
+/* call page panels */
+.theme-glass .turn { border-radius: 8px; padding: .35rem .55rem; }
+.theme-glass .turn .who, .theme-glass .step.current { font-weight: 500; }
+.theme-glass .step { font-size: .68rem; }
+.theme-glass .field { border-radius: 8px; padding: .3rem .55rem; }
+.theme-glass .field .value, .theme-glass .ref-title { font-weight: 500; }
+.theme-glass .ref-card { border-radius: 10px; }
+.theme-glass .ref-number { font-size: 1.25rem; font-weight: 500; }
+
+/* ---- collapsible sections ----------------------------------------------------------------- */
+.theme-glass details.fold > summary { list-style: none; display: flex; align-items: center; gap: .5rem; cursor: pointer; user-select: none; min-height: 1.6rem; }
+.theme-glass details.fold > summary::-webkit-details-marker { display: none; }
+.theme-glass details.fold > summary h2 { margin: 0; }
+.theme-glass details.fold > summary::after { content: ""; margin-left: auto; flex: none; width: .45rem; height: .45rem;
+  border-right: 1.5px solid var(--accent); border-bottom: 1.5px solid var(--accent); transform: rotate(-45deg); transition: transform .18s ease; }
+.theme-glass details.fold[open] > summary::after { transform: rotate(45deg); }
+.theme-glass details.fold[open] > summary { margin-bottom: .55rem; }
+.theme-glass details.fold .count { font-size: .68rem; padding: 0 .4rem; border-radius: 999px; border: 1px solid var(--glass-border); color: var(--muted); }
+.theme-glass .count:empty { display: none; }
+.admin details.fold { margin-bottom: .6rem; }
+.admin details.fold .table-wrap { background: none; border: 0; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; border-radius: 0; }
+
+/* ---- admin and dashboard: frosted glass over soft orange light on black --------------------- */
+body.theme-glass.admin-page, body.theme-glass.dashboard-page {
+  --bg: #060403; --pop: #1d120d;
+  --glass-bg: linear-gradient(160deg, rgba(255, 255, 255, .12), rgba(255, 255, 255, .055));
+  --glass-border: rgba(255, 255, 255, .14); --border: rgba(255, 255, 255, .12);
+  --glass-hi: rgba(255, 255, 255, .12); --glass-shadow: 0 14px 36px rgba(0, 0, 0, .35);
+  --inset: rgba(255, 255, 255, .075);
+}
+.admin-page .bg i, .dashboard-page .bg i { filter: blur(70px); animation: drift 24s ease-in-out infinite alternate; }
+.admin-page .bg i:nth-child(1), .dashboard-page .bg i:nth-child(1) { width: 52vmax; height: 40vmax; left: -14vmax; top: 18%; background: #e4531f; opacity: .55; }
+.admin-page .bg i:nth-child(2), .dashboard-page .bg i:nth-child(2) { width: 34vmax; height: 34vmax; right: -8vmax; top: -10vmax; background: #ff8a3d; opacity: .32; }
+.admin-page .bg i:nth-child(3), .dashboard-page .bg i:nth-child(3) { width: 46vmax; height: 38vmax; right: -12vmax; bottom: -12vmax; background: #a83c10; opacity: .6; }
+:is(.admin-page, .dashboard-page) :is(.col, .panel, .site, .overall, .table-wrap) {
+  -webkit-backdrop-filter: blur(30px) saturate(130%); backdrop-filter: blur(30px) saturate(130%); }
+:is(.admin-page, .dashboard-page) .panel { border-radius: 24px; padding: .85rem 1rem; }
+:is(.admin-page, .dashboard-page) .site { border-radius: 999px; }
+:is(.admin-page, .dashboard-page) .site nav a { border-radius: 999px; }
+:is(.admin-page, .dashboard-page) .site nav a[aria-current="page"] { background: rgba(255, 255, 255, .14); color: var(--accent); }
+:is(.admin-page, .dashboard-page) :is(button:not(.round), select, input[type=text], #call-search, .chip, .tabs a, .badge, .mock) { border-radius: 999px; }
+:is(.admin-page, .dashboard-page) .overall { border-radius: 20px; }
+:is(.admin-page, .dashboard-page) :is(.tile, .stat) { border-radius: 18px; padding: .6rem .8rem; }
+:is(.admin-page, .dashboard-page) :is(.call-row, .bubble, .msg, .flag, .cd-clear, .cd-nosuccess) { border-radius: 18px; }
+:is(.admin-page, .dashboard-page) h2 { font-size: .92rem; }
+/* round glass chevron, like the reference's circular controls */
+:is(.admin-page, .dashboard-page) details.fold > summary { min-height: 2rem; }
+:is(.admin-page, .dashboard-page) details.fold > summary::after {
+  width: 2rem; height: 2rem; border: 1px solid var(--glass-border); border-radius: 50%; transform: none;
+  background: rgba(255, 255, 255, .1) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 6l6 6-6 6'/%3E%3C/svg%3E") center / 1rem no-repeat;
+  transition: transform .18s ease; }
+:is(.admin-page, .dashboard-page) details.fold[open] > summary::after { transform: rotate(90deg); }
+
 /* ---- phones ------------------------------------------------------------------------------- */
 .theme-glass main { min-width: 0; }
 @media (max-width: 640px) {
-  .theme-glass .site { top: .4rem; margin-top: .4rem; width: calc(100% - 1rem); border-radius: 24px;
-    padding: .5rem .7rem; gap: .4rem; justify-content: center; }
+  .theme-glass .site { top: .4rem; margin-top: .4rem; width: calc(100% - 1rem);
+    padding: .4rem .6rem; gap: .25rem; justify-content: center; }
   .theme-glass .site .brand { flex: 1 1 100%; justify-content: center; }
   .theme-glass .site nav { gap: .25rem; flex-wrap: nowrap; }
-  .theme-glass .site nav a { padding: .4rem .9rem; font-size: .9rem; }
+  .theme-glass .site nav a { padding: .25rem .8rem; }
   .theme-glass .site { position: static; }
   .theme-glass main { padding: .75rem .6rem calc(1.5rem + env(safe-area-inset-bottom)); }
   .theme-glass input[type=text], .theme-glass input[type=search], .theme-glass select { font-size: 16px; } /* no iOS zoom */
@@ -183,11 +285,25 @@ body.theme-glass.call-page { --bg: #17090a; --pop: #2a1512; }
   .admin .table-wrap { background: none; border: 0; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; overflow: visible; }
   .admin table, .admin tbody, .admin tr, .admin td { display: block; width: 100%; }
   .admin thead, .admin tr:has(> th) { display: none; }
-  .admin tr { background: var(--glass-bg); border: 1px solid var(--glass-border); border-radius: 20px; padding: .4rem .9rem; margin-bottom: .7rem; }
-  .admin td { display: flex; justify-content: space-between; gap: 1rem; white-space: normal; text-align: right; overflow-wrap: anywhere; padding: .45rem 0; }
+  .admin tr { background: var(--inset); border: 1px solid var(--glass-border); border-radius: 10px; padding: .2rem .7rem; margin-bottom: .45rem; }
+  .admin td { display: flex; justify-content: space-between; gap: 1rem; white-space: normal; text-align: right; overflow-wrap: anywhere; padding: .28rem 0; }
   .admin td::before { content: attr(data-label); color: var(--muted); font-weight: 600; text-align: left; flex: none; }
   .admin tbody tr:last-child td { border-bottom: 1px solid var(--glass-border); }
   .admin tr td:last-child, .admin tbody tr td:last-child { border-bottom: 0; }
   .admin caption { display: block; }
 }
+@media (max-width: 640px) {
+  /* floating pill navigation at the bottom, as in the reference */
+  body.theme-glass:is(.admin-page, .dashboard-page) .site { background: none; border: 0; box-shadow: none;
+    -webkit-backdrop-filter: none; backdrop-filter: none; }
+  :is(.admin-page, .dashboard-page) .site nav { position: fixed; z-index: 30; left: 50%; transform: translateX(-50%);
+    bottom: calc(.7rem + env(safe-area-inset-bottom)); padding: .35rem; border-radius: 999px; gap: .2rem;
+    background: rgba(40, 24, 18, .72); border: 1px solid var(--glass-border); box-shadow: 0 12px 30px rgba(0, 0, 0, .5);
+    -webkit-backdrop-filter: blur(24px) saturate(140%); backdrop-filter: blur(24px) saturate(140%); }
+  body.theme-glass:is(.admin-page, .dashboard-page) .site nav a { padding: .6rem 1.15rem; opacity: .85; }
+  body.theme-glass:is(.admin-page, .dashboard-page) .site nav a[aria-current="page"] { opacity: 1; }
+  body.theme-glass:is(.admin-page, .dashboard-page) main { padding-bottom: calc(5rem + env(safe-area-inset-bottom)); }
+  body.theme-glass.admin-page .admin tr { border-radius: 20px; padding: .35rem .9rem; }
+}
+@media (prefers-reduced-motion: reduce) { .admin-page .bg i, .dashboard-page .bg i { animation: none; } }
 @media (prefers-reduced-motion: reduce) { .bg i { animation: none; } }

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
-  <title>InsureNow - Monitoring dashboard</title>
+  <title>InsureNow VoiceAI Agent - Monitoring dashboard</title>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="dashboard.css">
   <link rel="stylesheet" href="glass.css">
@@ -14,7 +14,7 @@
   <div class="bg" aria-hidden="true"><i></i><i></i><i></i></div>
   <a class="skip" href="#main">Skip to content</a>
   <header class="site">
-    <div class="brand"><span class="logo" aria-hidden="true"></span><div><h1>InsureNow</h1><p class="sub">David monitoring dashboard</p></div></div>
+    <div class="brand"><span class="logo" aria-hidden="true"></span><div><h1>InsureNow <span>VoiceAI Agent</span></h1><p class="sub">David monitoring dashboard</p></div></div>
     <nav aria-label="Pages">
       <a href="/index.html">Call</a>
       <a href="/admin.html">Admin</a>
@@ -46,58 +46,58 @@
       <p id="error" class="error" hidden></p>
     </section>
 
-    <section class="panel" aria-labelledby="kpi-h">
-      <h2 id="kpi-h">Key metrics</h2>
+    <details class="panel fold" open>
+      <summary><h2 id="kpi-h">Key metrics</h2></summary>
       <div id="kpis" class="tiles"></div>
-    </section>
+    </details>
 
-    <section class="panel" aria-labelledby="safety-h">
-      <h2 id="safety-h">Safety and compliance</h2>
+    <details class="panel fold" open>
+      <summary><h2 id="safety-h">Safety and compliance</h2></summary>
       <div id="safety"></div>
-    </section>
+    </details>
 
     <div class="grid2">
-      <section class="panel" aria-labelledby="funnel-h">
-        <h2 id="funnel-h">Funnel</h2>
+      <details class="panel fold" open>
+        <summary><h2 id="funnel-h">Funnel</h2></summary>
         <p class="hint">Calls reaching each step, with drop-off from the previous step.</p>
         <div id="funnel"></div>
-      </section>
-      <section class="panel" aria-labelledby="latency-h">
-        <h2 id="latency-h">Latency</h2>
+      </details>
+      <details class="panel fold" open>
+        <summary><h2 id="latency-h">Latency</h2></summary>
         <div id="latency"></div>
-      </section>
+      </details>
     </div>
 
     <div class="grid2">
-      <section class="panel" aria-labelledby="quality-h">
-        <h2 id="quality-h">Data quality</h2>
+      <details class="panel fold" open>
+        <summary><h2 id="quality-h">Data quality</h2></summary>
         <div id="quality"></div>
-      </section>
-      <section class="panel" aria-labelledby="esc-h">
-        <h2 id="esc-h">Escalations</h2>
+      </details>
+      <details class="panel fold" open>
+        <summary><h2 id="esc-h">Escalations</h2></summary>
         <div id="escalations"></div>
-      </section>
+      </details>
     </div>
 
-    <section class="panel" aria-labelledby="cost-h">
-      <h2 id="cost-h">Cost and free tier</h2>
+    <details class="panel fold" open>
+      <summary><h2 id="cost-h">Cost and free tier</h2></summary>
       <div id="cost"></div>
-    </section>
+    </details>
 
-    <section class="panel" aria-labelledby="evals-h">
-      <h2 id="evals-h">Eval trend</h2>
+    <details class="panel fold" open>
+      <summary><h2 id="evals-h">Eval trend</h2></summary>
       <div id="evals"></div>
-    </section>
+    </details>
 
-    <section class="panel" aria-labelledby="calls-h">
-      <h2 id="calls-h">Recent calls</h2>
+    <details class="panel fold" open>
+      <summary><h2 id="calls-h">Recent calls</h2></summary>
       <div id="calls"></div>
       <p class="note"><a class="detail-link" href="#/calls">See every call and its details →</a></p>
-    </section>
+    </details>
     </div>
 
     <div id="view-calls" hidden>
-      <section id="assistant-strip" class="panel assistant-strip" aria-label="Assistant"></section>
+      <details class="panel fold" open><summary><h2>Assistant, cost and latency</h2></summary><div id="assistant-strip" class="assistant-strip"></div></details>
       <div id="calls-layout" class="calls-layout">
         <section class="panel calls-list-panel" aria-labelledby="cl-h">
           <h2 id="cl-h">Calls</h2>

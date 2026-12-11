@@ -304,7 +304,7 @@
 .dot { display: inline-block; width: .65rem; height: .65rem; border-radius: 50%; background: var(--ink-2); flex: none; }
 /* cost and latency categories: warm to cool, always with a text label */
 .ds-stt, .ds-bg-stt, .lc-transcriber { stroke: #ff8a3d; background: #ff8a3d; }
-.ds-llm, .ds-bg-llm, .lc-endpointing { stroke: #4fc3c8; background: #4fc3c8; }
+.ds-llm, .ds-bg-llm, .lc-endpointing { stroke: #f5efe9; background: #f5efe9; }
 .ds-tts, .ds-bg-tts, .lc-llm { stroke: #ffd08a; background: #ffd08a; }
 .ds-platform, .ds-bg-platform, .lc-voice { stroke: #e4584a; background: #e4584a; }
 .lc-transport { background: rgba(255,255,255,.2); }

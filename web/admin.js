@@ -72,6 +72,8 @@ async function refresh() {
     if (mine !== seq) return;   // a newer request started; drop this response
     renderTable($("claims"), CLAIM_COLS, claims, "No claims yet");
     renderTable($("callbacks"), CB_COLS, callbacks, "No callback requests yet");
+    $("c-h-count").textContent = String(claims.length);
+    $("b-h-count").textContent = String(callbacks.length);
     $("updated").textContent = `Last updated ${new Date().toLocaleTimeString()}`;
     err.hidden = true;
   } catch {

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
-  <title>InsureNow - Admin</title>
+  <title>InsureNow VoiceAI Agent - Admin</title>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="glass.css">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
@@ -13,7 +13,7 @@
   <div class="bg" aria-hidden="true"><i></i><i></i><i></i></div>
   <a class="skip" href="#main">Skip to content</a>
   <header class="site">
-    <div class="brand"><span class="logo" aria-hidden="true"></span><div><h1>InsureNow</h1><p class="sub">Claims admin</p></div></div>
+    <div class="brand"><span class="logo" aria-hidden="true"></span><div><h1>InsureNow <span>VoiceAI Agent</span></h1><p class="sub">Claims admin</p></div></div>
     <nav aria-label="Pages">
       <a href="/index.html">Call</a>
       <a href="/admin.html" aria-current="page">Admin</a>
@@ -26,14 +26,14 @@
       <span id="updated" class="hint" role="status">Not loaded yet</span>
     </div>
     <p id="error" class="error" role="alert" hidden></p>
-    <section aria-labelledby="c-h">
-      <h2 id="c-h">Claims</h2>
+    <details class="fold panel" open>
+      <summary><h2 id="c-h">Claims</h2><span class="count" id="c-h-count"></span></summary>
       <div class="table-wrap"><table id="claims"></table></div>
-    </section>
-    <section aria-labelledby="b-h">
-      <h2 id="b-h">Callback requests</h2>
+    </details>
+    <details class="fold panel" open>
+      <summary><h2 id="b-h">Callback requests</h2><span class="count" id="b-h-count"></span></summary>
       <div class="table-wrap"><table id="callbacks"></table></div>
-    </section>
+    </details>
   </main>
   <script type="module" src="admin.js"></script>
 </body>
