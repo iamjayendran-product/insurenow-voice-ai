@@ -50,7 +50,7 @@ def test_client_ip():
 def test_settings_defaults_and_overrides():
     env = dict(LIVEKIT_URL="u", LIVEKIT_API_KEY="k", LIVEKIT_API_SECRET="s")
     s = load_settings(env)
-    assert (s.token_per_ip, s.token_global, s.max_call_seconds) == (5, 60, 300)
+    assert (s.token_per_ip, s.token_global, s.max_call_seconds) == (5, 60, 600)
     s = load_settings({**env, "MAX_CALL_SECONDS": "120", "TOKEN_RATE_PER_IP": "0"})
     assert (s.max_call_seconds, s.token_per_ip) == (120, 0)
     with pytest.raises(ValueError):

@@ -417,7 +417,7 @@ def build_session(settings: Settings, *, vad: Any = _BUILD, turn_detector: Any =
 
     stt = deepgram.STT(model=DEEPGRAM_MODEL, language=DEEPGRAM_LANGUAGE)
     tts = cartesia.TTS(voice=CARTESIA_VOICE_ID, language="en")
-    llm = anthropic.LLM(model=settings.llm_model)
+    llm = anthropic.LLM(model=settings.llm_model, caching="ephemeral")
     if vad is _BUILD:
         vad = load_vad()
     if turn_detector is _BUILD:

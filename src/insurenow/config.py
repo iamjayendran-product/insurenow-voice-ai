@@ -22,7 +22,7 @@ class Settings:
     token_per_ip: int = 5                # /token requests allowed per IP per token_window_s (0 = off)
     token_global: int = 60               # /token requests allowed overall per token_window_s (0 = off)
     token_window_s: int = 600
-    max_call_seconds: int = 300          # the worker ends a call after this long (0 = no cap)
+    max_call_seconds: int = 600          # the worker ends a call after this long (0 = no cap)
 
 
 def _required(env: Mapping[str, str], name: str) -> str:
@@ -58,7 +58,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         token_per_ip=_int(env, "TOKEN_RATE_PER_IP", 5),
         token_global=_int(env, "TOKEN_RATE_GLOBAL", 60),
         token_window_s=_int(env, "TOKEN_RATE_WINDOW_S", 600) or 600,
-        max_call_seconds=_int(env, "MAX_CALL_SECONDS", 300),
+        max_call_seconds=_int(env, "MAX_CALL_SECONDS", 600),
         require_login=bool(env.get("RAILWAY_ENVIRONMENT"))
         or (env.get("REQUIRE_STAFF_LOGIN") or "").strip().lower() in {"1", "true", "yes", "on"},
     )

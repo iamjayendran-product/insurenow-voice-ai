@@ -38,7 +38,7 @@ uv run python -m insurenow.worker download-files   # one-time: VAD and turn-dete
 | `STT_PROVIDER`, `TTS_PROVIDER` | voice vendors | `deepgram`, `cartesia` |
 | `DB_PATH` | SQLite file | `insurenow.db` |
 | `TOKEN_RATE_PER_IP`, `TOKEN_RATE_GLOBAL`, `TOKEN_RATE_WINDOW_S` | limit on the public `/token` route: calls per IP and overall per window (`0` turns a limit off); over the limit gives 429 | `5`, `60`, `600` s |
-| `MAX_CALL_SECONDS` | the agent says goodbye and ends a call after this long (`0` = no cap) | `300` |
+| `MAX_CALL_SECONDS` | the agent says goodbye and ends a call after this long (`0` = no cap) | `600` |
 | `RECORD_CALLS` | save each call's transcript, tool calls and claim values (`0`, `false`, `no` or `off` turns it off) | on |
 | `LLM_JUDGE_MODEL` | model for the optional eval LLM judge | `claude-haiku-5-5` |
 | `COST_*` | per-unit rates for the dashboard cost estimate (see `metrics.py`) | built-in defaults |
