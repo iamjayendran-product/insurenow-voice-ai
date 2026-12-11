@@ -57,6 +57,9 @@ STEP_FIELDS: dict[Step, tuple[str, ...]] = {
 MAX_FAILURES = 3
 # InsureNow policy numbers look like IN-AUTO-1001.
 _POLICY_RE = re.compile(r"([A-Z]{2})([A-Z]{4})(\d{4})")
+# Speech-to-text often hears the spoken prefix "I N" as "I n e", "Inn" and so on. A spelled-out
+# "a u t o" before a digit arrives as AUT0, because a lone O next to digits reads as zero.
+_HEARD_AUTO_RE = re.compile(r"(?:ITS)?(?:IN|INE|INN)AUT[O0](\d{4})")
 _EARLIEST = date(1900, 1, 1)
 # Escalation reasons are a closed set: they reach events, logs and the callbacks
 # table, so caller or LLM free text is never kept (see normalise_reason).
@@ -181,7 +184,11 @@ def _sayable(policy_reason: str) -> str:
 
 def _canonical_policy_number(text: str) -> str:
     """Map dictated forms (I N auto one zero zero one) to IN-AUTO-1001; else stripped upper."""
-    compact = re.sub(r"[^A-Z0-9]", "", normalize_spoken(text))
+    # Full stops end dictated words ("five."), which would stop them reading as digits.
+    compact = re.sub(r"[^A-Z0-9]", "", normalize_spoken(text.replace(".", " ")))
+    heard = _HEARD_AUTO_RE.fullmatch(compact)
+    if heard:
+        return f"IN-AUTO-{heard.group(1)}"
     m = _POLICY_RE.fullmatch(compact)
     return "-".join(m.groups()) if m else re.sub(r"\s+", "", text).upper()
 
