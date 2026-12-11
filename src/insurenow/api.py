@@ -48,7 +48,7 @@ def _clean_name(name: str | None) -> str:
 # the OpenAPI docs) is staff-only. Exact matches on the decoded path: anything unlisted is private.
 PUBLIC_PATHS = frozenset({
     "/", "/index.html", "/app.js", "/render.js", "/config.js", "/mock.js", "/style.css", "/glass.css",
-    "/call.css", "/orb.js", "/logo.svg", "/favicon.svg", "/token", "/healthz",
+    "/call.css", "/orb.js", "/og.jpg", "/logo.svg", "/favicon.svg", "/token", "/healthz",
 })
 
 

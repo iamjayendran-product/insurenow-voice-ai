@@ -44,6 +44,13 @@ def test_assets_served(client, path, ctype):
     assert r.text.strip()
 
 
+def test_share_preview_image_is_served_and_linked(client):
+    html = client.get("/").text
+    assert re.search(r'property="og:image" content="https://[^"]+/og\.jpg"', html)
+    r = client.get("/og.jpg")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+
+
 def test_index_references_assets(client):
     html = client.get("/").text
     assert 'href="style.css"' in html or 'href="/style.css"' in html
