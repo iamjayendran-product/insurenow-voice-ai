@@ -6,6 +6,8 @@ const nameEl = $("name"), callBtn = $("call-btn"), muteBtn = $("mute-btn");
 const audioBtn = $("audio-btn");
 const callCap = $("call-cap"), muteCap = $("mute-cap");
 const statusEl = $("status"), errorEl = $("error"), emptyEl = $("t-empty");
+const captionEl = $("caption");
+const CAPTION_IDLE = captionEl.textContent;
 const panel = buildPanel($("claim"));
 const transcript = createTranscript($("transcript"), $("t-live"));
 
@@ -14,6 +16,7 @@ const mockMode = new URLSearchParams(location.search).get("mock");
 const turn = (id, role, text, final) => {
   emptyEl.hidden = true;
   transcript.upsert(id, role, text, final);
+  if (text && role !== "user") captionEl.textContent = text;   // David's current line
 };
 const sinks = { turn, state: (s) => applyClaimState(panel, s) };
 
@@ -37,6 +40,8 @@ function setCallUi(active) {
   muteBtn.disabled = true;   // enabled once connected
   renderMute();
   nameEl.disabled = active;
+  document.body.classList.toggle("in-call", active);
+  if (!active) captionEl.textContent = CAPTION_IDLE;
 }
 
 function setMuted(m) {

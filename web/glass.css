@@ -1,59 +1,51 @@
-/* Shared black-and-white "liquid glass" theme for every page (call, admin, dashboard).
-   Loaded after style.css (and dashboard.css), scoped to body.theme-glass. Semantic
-   colours (ok / warn / danger) and the dashboard's chart palette are left untouched. */
+/* One theme for every page (call, admin, dashboard): deep teal canvas, drifting warm light,
+   frosted glass, orange accent. Loaded after style.css (and dashboard.css), scoped to body.theme-glass. */
 
 body.theme-glass {
-  /* dark (default): black canvas, white glass */
-  --bg: #000; --text: #f5f5f7; --muted: rgba(245, 245, 247, .64);
-  --surface: rgba(255, 255, 255, .07); --border: rgba(255, 255, 255, .16);
-  --accent: #fff; --accent-text: #000;
-  --glass-bg: linear-gradient(135deg, rgba(255, 255, 255, .16), rgba(255, 255, 255, .04));
-  --glass-border: rgba(255, 255, 255, .2);
-  --glass-hi: rgba(255, 255, 255, .5);       /* specular edge on the top rim */
-  --glass-lo: rgba(255, 255, 255, .06);
-  --glass-shadow: 0 18px 50px rgba(0, 0, 0, .55);
-  --inset: rgba(255, 255, 255, .06);
-  --blob-a: rgba(255, 255, 255, .34); --blob-b: rgba(255, 255, 255, .2); --blob-c: rgba(255, 255, 255, .22);
-  --flash: rgba(255, 255, 255, .28);
-  --start: #30d158; --start-2: #1fa845;      /* start call */
-  --end: #ff453a; --end-2: #d92d27;          /* end call, muted */
-  --pop: #1c1c1e;                            /* opaque surface for tooltips */
+  --bg: #0b1c21; --text: #fff; --muted: rgba(255, 255, 255, .66);
+  --surface: rgba(255, 255, 255, .09); --border: rgba(255, 255, 255, .16);
+  --accent: #ff8a3d; --accent-text: #240d02;
+  --ok: #7be0ad; --danger: #ff8f85;
+  --warn-bg: rgba(255, 200, 87, .18); --warn-text: #ffe0a3;
+  --emerg-bg: rgba(255, 90, 70, .24); --emerg-text: #ffd5d0;
+  --glass-bg: rgba(255, 255, 255, .09);
+  --glass-border: rgba(255, 255, 255, .14);
+  --glass-hi: rgba(255, 255, 255, .14);
+  --glass-lo: transparent;
+  --glass-shadow: 0 18px 50px rgba(0, 0, 0, .28);
+  --inset: rgba(255, 255, 255, .08);
+  --flash: rgba(255, 138, 61, .38);
+  --start: #ff8a3d; --start-2: #e8541f;      /* start call */
+  --end: #f0443a; --end-2: #b81f1c;          /* end call, muted */
+  --pop: #17262b;                            /* opaque surface for tooltips and menus */
   color-scheme: dark;
-  min-height: 100vh;
+  min-height: 100vh; min-height: 100dvh;
   background-color: var(--bg);
-  background-image:
-    radial-gradient(46rem 34rem at 12% -8%, var(--blob-a), transparent 62%),
-    radial-gradient(40rem 32rem at 100% 24%, var(--blob-b), transparent 62%),
-    radial-gradient(44rem 30rem at 45% 112%, var(--blob-c), transparent 62%);
-  background-attachment: fixed;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, "Segoe UI", sans-serif;
   -webkit-font-smoothing: antialiased;
 }
-@media (prefers-color-scheme: light) {
-  body.theme-glass {
-    --bg: #ececef; --text: #111113; --muted: rgba(17, 17, 19, .58);
-    --surface: rgba(255, 255, 255, .55); --border: rgba(0, 0, 0, .1);
-    --accent: #000; --accent-text: #fff;
-    --glass-bg: linear-gradient(135deg, rgba(255, 255, 255, .85), rgba(255, 255, 255, .35));
-    --glass-border: rgba(255, 255, 255, .9);
-    --glass-hi: #fff; --glass-lo: rgba(0, 0, 0, .05);
-    --glass-shadow: 0 14px 40px rgba(0, 0, 0, .14);
-    --inset: rgba(0, 0, 0, .045);
-    --blob-a: rgba(0, 0, 0, .2); --blob-b: rgba(0, 0, 0, .13); --blob-c: rgba(0, 0, 0, .16);
-    --flash: rgba(0, 0, 0, .12);
-    --start: #28cd41; --start-2: #1d9e37;
-    --end: #ff3b30;
-    --pop: #fff;
-    color-scheme: light;
-  }
-}
+.theme-glass select option { background: var(--pop); color: var(--text); }
+
+.bg { position: fixed; inset: 0; overflow: hidden; z-index: -1; pointer-events: none; background: var(--bg); }
+.bg i { position: absolute; border-radius: 50%; filter: blur(80px); will-change: transform; animation: drift 20s ease-in-out infinite alternate; }
+.bg i:nth-child(1) { width: 70vmax; height: 55vmax; left: -28vmax; top: 22%; background: #e4531f; opacity: .6; }
+.bg i:nth-child(2) { width: 55vmax; height: 55vmax; right: -22vmax; top: -14vmax; background: #17565f; animation-delay: -7s; }
+.bg i:nth-child(3) { width: 45vmax; height: 45vmax; right: -14vmax; bottom: -14vmax; background: #a8231c; opacity: .6; animation-delay: -12s; }
+@keyframes drift { to { transform: translate(6vmax, -5vmax) scale(1.15); } }
+/* call page (live and demo replay): warm only, no teal */
+body.theme-glass.call-page { --bg: #17090a; --pop: #2a1512; }
+.call-page .bg i:nth-child(2) { background: #8a3a14; }
+/* data pages: deep teal only, calm so tables and charts stay readable */
+.admin-page .bg i, .dashboard-page .bg i { animation: none; background: #17565f; opacity: .55; }
+.admin-page .bg i:nth-child(1), .dashboard-page .bg i:nth-child(1) { background: #10454e; }
+.admin-page .bg i:nth-child(3), .dashboard-page .bg i:nth-child(3) { background: #0f3d49; }
 
 /* ---- glass surfaces ------------------------------------------------------- */
 .theme-glass .glass, .theme-glass .site, .theme-glass .col, .theme-glass .panel,
 .theme-glass .table-wrap, .theme-glass .overall {
   background: var(--glass-bg);
-  -webkit-backdrop-filter: blur(26px) saturate(180%);
-  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(140%);
+  backdrop-filter: blur(24px) saturate(140%);
   border: 1px solid var(--glass-border);
   box-shadow: inset 0 1px 0 var(--glass-hi), inset 0 -1px 0 var(--glass-lo), var(--glass-shadow);
 }
@@ -137,65 +129,65 @@ body.theme-glass {
   .theme-glass button:not(.round) { transition: none; }
 }
 
-/* =====================================================================================
-   Strict black and white. Every semantic and chart colour from style.css / dashboard.css
-   is mapped to a grey. Meaning is carried by shade, dash pattern, shape and an icon plus
-   label, never hue. The only colours left are the ones asked for explicitly: green Start
-   call, red End call, and the green/red microphone state (--start / --end in call.css).
-   ===================================================================================== */
-body.theme-glass {
-  --ok: var(--text); --danger: var(--text);
-  --warn-bg: rgba(255, 255, 255, .1); --warn-text: var(--text);
-  --emerg-bg: rgba(255, 255, 255, .14); --emerg-text: var(--text);
-}
-.theme-glass .dash {            /* dark */
+/* ---- dashboard palette: warm and cool series, status colours always paired with a label ---- */
+.theme-glass .dash {
   --ink: var(--text); --ink-2: var(--muted);
   --grid: rgba(255, 255, 255, .1); --axis: rgba(255, 255, 255, .3);
-  --s1: #ffffff; --s2: #8e8e93; --s3: #d1d1d6;
-  --good: #ffffff; --good-ink: #ffffff; --warn: #b0b0b5; --warn-ink: #d1d1d6;
-  --crit: #ffffff; --crit-ink: #ffffff; --nodata: #8e8e93;
-  --track: rgba(255, 255, 255, .14); --chip-bg: rgba(255, 255, 255, .06);
+  --s1: #ff8a3d; --s2: #4fc3c8; --s3: #ffd08a;
+  --good: #5fd39a; --good-ink: #8ee8bb; --warn: #ffc857; --warn-ink: #ffdb8f;
+  --crit: #ff6b5e; --crit-ink: #ffaaa1; --nodata: #a8b4b8;
+  --track: rgba(255, 255, 255, .14); --chip-bg: rgba(255, 255, 255, .07);
 }
-@media (prefers-color-scheme: light) {
-  body.theme-glass { --warn-bg: rgba(0, 0, 0, .06); --emerg-bg: rgba(0, 0, 0, .09); }
-  .theme-glass .dash {
-    --grid: rgba(0, 0, 0, .08); --axis: rgba(0, 0, 0, .28);
-    --s1: #000000; --s2: #6e6e73; --s3: #b0b0b5;
-    --good: #000000; --good-ink: #000000; --warn: #6e6e73; --warn-ink: #3a3a3c;
-    --crit: #000000; --crit-ink: #000000; --nodata: #6e6e73;
-    --track: rgba(0, 0, 0, .1); --chip-bg: rgba(0, 0, 0, .05);
-  }
-}
-
-/* charts: a second series is dashed, the target is dotted, so no hue is needed */
 .theme-glass .viz .line.s2 { stroke-dasharray: 7 4; }
 .theme-glass .viz .target-line { stroke: var(--text); stroke-dasharray: 2 5; stroke-linecap: round; }
 .theme-glass .key-line.s2 { border-top-style: dashed; }
 .theme-glass .key-dash { border-top: 2px dotted var(--text); }
-.theme-glass .seg-label { color: var(--bg); }
-.theme-glass .seg.fill-s3 .seg-label { color: #000; }
-.theme-glass .bar-fill, .theme-glass .seg { border: 1px solid var(--glass-border); }
-
-/* statuses: pass = outline, fail = inverted (solid), warning = dotted, no data = dashed */
-.theme-glass .badge-pass { color: var(--text); }
-.theme-glass .badge-fail { background: var(--text); color: var(--bg); border-color: var(--text); }
-.theme-glass .badge-warn { color: var(--text); border-style: dotted; }
-.theme-glass .overall-pass { border-left: 6px solid var(--text); }
-.theme-glass .overall-fail { border-left: 6px double var(--text); }
+.theme-glass .seg-label, .theme-glass .journey-seg { color: #14100d; }
+.theme-glass .bar-fill, .theme-glass .seg { border: 0; }
+.theme-glass .overall-pass { border-left: 6px solid var(--good); }
+.theme-glass .overall-fail { border-left: 6px double var(--crit); }
 .theme-glass .overall-no_data { border-left: 6px dashed var(--muted); }
-.theme-glass .meter-warning { background: var(--s2); }
-.theme-glass .meter-critical {
-  background: repeating-linear-gradient(45deg, var(--crit) 0 6px, transparent 6px 10px);
-  outline: 1px solid var(--crit); outline-offset: -1px;
+.theme-glass .detail-link, .theme-glass .table-view summary { color: var(--accent); }
+
+/* selected states use the accent */
+.theme-glass .dash .tabs a[aria-current="page"], .theme-glass .chip[aria-pressed="true"],
+.theme-glass button.chip[aria-pressed="true"]:not(.round), .theme-glass .seg-toggle .seg-btn[aria-pressed="true"]:not(.round) {
+  background: var(--accent); color: var(--accent-text); border-color: var(--accent);
 }
-.theme-glass .o-completed { font-weight: 600; }
-.theme-glass .o-escalated { font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+.theme-glass .call-row[aria-current="true"] { background: rgba(255, 138, 61, .26); color: var(--text); border-color: var(--accent); }
+.theme-glass .call-row[aria-current="true"] .opill-escalated,
+.theme-glass .call-row[aria-current="true"] .flag-chip.flag-missed_escalation { background: var(--text); color: var(--bg); border-color: var(--text); }
 
 /* call-page claim panel */
-.theme-glass .step.done { color: var(--text); border-color: var(--text); }
+.theme-glass .step.done { color: var(--ok); border-color: var(--ok); }
 .theme-glass .step.done::before { content: "\2713\00a0"; }
-.theme-glass .field.invalid { border-left: 4px solid var(--text); }
+.theme-glass .field.invalid { border-left: 4px solid var(--danger); }
 .theme-glass .field-error::before { content: "\26A0\00a0"; }
-.theme-glass .ref-card { border: 1px solid var(--text); }
-.theme-glass .banner.emergency { border: 1px solid var(--text); }
-.theme-glass .error { text-decoration: underline; text-underline-offset: 3px; }
+.theme-glass .ref-card { border: 1px solid var(--ok); }
+.theme-glass .banner.emergency { border: 1px solid var(--danger); }
+
+/* ---- phones ------------------------------------------------------------------------------- */
+.theme-glass main { min-width: 0; }
+@media (max-width: 640px) {
+  .theme-glass .site { top: .4rem; margin-top: .4rem; width: calc(100% - 1rem); border-radius: 24px;
+    padding: .5rem .7rem; gap: .4rem; justify-content: center; }
+  .theme-glass .site .brand { flex: 1 1 100%; justify-content: center; }
+  .theme-glass .site nav { gap: .25rem; flex-wrap: nowrap; }
+  .theme-glass .site nav a { padding: .4rem .9rem; font-size: .9rem; }
+  .theme-glass .site { position: static; }
+  .theme-glass main { padding: .75rem .6rem calc(1.5rem + env(safe-area-inset-bottom)); }
+  .theme-glass input[type=text], .theme-glass input[type=search], .theme-glass select { font-size: 16px; } /* no iOS zoom */
+  .theme-glass .table-view, .theme-glass #calls { max-width: 100%; overflow-x: auto; }
+
+  /* admin tables become one card per row */
+  .admin .table-wrap { background: none; border: 0; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; overflow: visible; }
+  .admin table, .admin tbody, .admin tr, .admin td { display: block; width: 100%; }
+  .admin thead, .admin tr:has(> th) { display: none; }
+  .admin tr { background: var(--glass-bg); border: 1px solid var(--glass-border); border-radius: 20px; padding: .4rem .9rem; margin-bottom: .7rem; }
+  .admin td { display: flex; justify-content: space-between; gap: 1rem; white-space: normal; text-align: right; overflow-wrap: anywhere; padding: .45rem 0; }
+  .admin td::before { content: attr(data-label); color: var(--muted); font-weight: 600; text-align: left; flex: none; }
+  .admin tbody tr:last-child td { border-bottom: 1px solid var(--glass-border); }
+  .admin tr td:last-child, .admin tbody tr td:last-child { border-bottom: 0; }
+  .admin caption { display: block; }
+}
+@media (prefers-reduced-motion: reduce) { .bg i { animation: none; } }

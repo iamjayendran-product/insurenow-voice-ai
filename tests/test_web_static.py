@@ -14,7 +14,7 @@ from insurenow.config import Settings
 from insurenow.store import SqliteClaimStore, seed_policies
 
 WEB = Path(DEFAULT_STATIC_DIR)
-JS_FILES = ["app.js", "render.js", "mock.js", "admin.js", "config.js",
+JS_FILES = ["app.js", "orb.js", "render.js", "mock.js", "admin.js", "config.js",
             "dashboard.js", "dashboard-render.js", "dashboard-mock.js", "calls-logic.js", "call-detail.js", "call-tabs.js", "call-cost.js"]
 HTML_FILES = ["index.html", "admin.html", "dashboard.html"]
 SETTINGS = Settings("wss://lk.example.test", "devkey", "s" * 40)
@@ -168,7 +168,7 @@ def test_call_page_controls_are_icon_buttons_with_state_labels(client):
     html = client.get("/").text
     assert 'id="call-btn"' in html and 'aria-label="Start call"' in html
     assert 'id="mute-btn"' in html and 'aria-pressed="false"' in html
-    assert 'class="david"' in html and 'class="talk"' in html
+    assert 'id="orb"' in html and 'src="orb.js"' in html and 'id="caption"' in html
     css = client.get("/call.css").text
     assert "--start" in css and "--end" in css
 

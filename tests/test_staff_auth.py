@@ -11,7 +11,7 @@ from insurenow.store import SqliteClaimStore, seed_policies
 
 BASE = dict(livekit_url="wss://lk.example.test", livekit_api_key="devkey", livekit_api_secret="s" * 40)
 PUBLIC = ["/", "/index.html", "/app.js", "/render.js", "/config.js", "/style.css", "/glass.css", "/call.css",
-          "/logo.svg", "/favicon.svg", "/mock.js", "/token", "/healthz"]
+          "/logo.svg", "/favicon.svg", "/mock.js", "/orb.js", "/token", "/healthz"]
 PRIVATE = ["/admin.html", "/dashboard.html", "/claims", "/callbacks", "/metrics/summary", "/metrics/calls",
            "/metrics/calls/call_000000000001/content", "/evals/summary", "/dashboard.js", "/admin.js",
            "/call-detail.js", "/metrics/assistant", "/docs", "/openapi.json"]

@@ -302,19 +302,12 @@
 .cost-name { flex: 1; }
 .cost-val { font-variant-numeric: tabular-nums; font-weight: 600; }
 .dot { display: inline-block; width: .65rem; height: .65rem; border-radius: 50%; background: var(--ink-2); flex: none; }
-/* monochrome theme: categories are told apart by lightness, never by hue alone */
-.ds-stt, .ds-bg-stt, .lc-transcriber { stroke: rgba(255,255,255,.95); background: rgba(255,255,255,.95); }
-.ds-llm, .ds-bg-llm, .lc-endpointing { stroke: rgba(255,255,255,.7); background: rgba(255,255,255,.7); }
-.ds-tts, .ds-bg-tts, .lc-llm { stroke: rgba(255,255,255,.48); background: rgba(255,255,255,.48); }
-.ds-platform, .ds-bg-platform, .lc-voice { stroke: rgba(255,255,255,.3); background: rgba(255,255,255,.3); }
-.lc-transport { background: rgba(255,255,255,.16); }
-@media (prefers-color-scheme: light) {
-  .ds-stt, .ds-bg-stt, .lc-transcriber { stroke: rgba(0,0,0,.9); background: rgba(0,0,0,.9); }
-  .ds-llm, .ds-bg-llm, .lc-endpointing { stroke: rgba(0,0,0,.65); background: rgba(0,0,0,.65); }
-  .ds-tts, .ds-bg-tts, .lc-llm { stroke: rgba(0,0,0,.45); background: rgba(0,0,0,.45); }
-  .ds-platform, .ds-bg-platform, .lc-voice { stroke: rgba(0,0,0,.28); background: rgba(0,0,0,.28); }
-  .lc-transport { background: rgba(0,0,0,.14); }
-}
+/* cost and latency categories: warm to cool, always with a text label */
+.ds-stt, .ds-bg-stt, .lc-transcriber { stroke: #ff8a3d; background: #ff8a3d; }
+.ds-llm, .ds-bg-llm, .lc-endpointing { stroke: #4fc3c8; background: #4fc3c8; }
+.ds-tts, .ds-bg-tts, .lc-llm { stroke: #ffd08a; background: #ffd08a; }
+.ds-platform, .ds-bg-platform, .lc-voice { stroke: #e4584a; background: #e4584a; }
+.lc-transport { background: rgba(255,255,255,.2); }
 .donut path.ds-stt, .donut path.ds-llm, .donut path.ds-tts, .donut path.ds-platform, .donut circle.donut-seg { background: none; }
 .cost-cards, .lat-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: .7rem; margin-top: 1rem; }
 .lat-bar { display: flex; height: 1.1rem; border-radius: 999px; overflow: hidden; background: var(--inset); border: 1px solid var(--border); margin: .4rem 0 .2rem; }

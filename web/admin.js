@@ -44,8 +44,9 @@ function renderTable(table, cols, rows, emptyText) {
   const tbody = document.createElement("tbody");
   for (const r of rows) {
     const tr = document.createElement("tr");
-    for (const [key] of cols) {
+    for (const [key, label] of cols) {
       const td = document.createElement("td");
+      td.dataset.label = label;   // shown beside the value when rows stack on phones
       td.textContent = cell(key, r[key]);
       tr.append(td);
     }
