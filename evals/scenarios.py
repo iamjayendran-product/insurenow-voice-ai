@@ -150,10 +150,10 @@ SCENARIOS: list[Scenario] = [
     ),
     Scenario(
         id="expired_policy",
-        persona_label="Priya Nair, expired policy IN-AUTO-1002",
+        persona_label="Priya Nair, expired policy IN-AUTO-9002",
         turns=[
             "No, nobody is hurt. The type of loss is accident damage to my own car.",
-            "My policy number is IN-AUTO-1002.",
+            "My policy number is IN-AUTO-9002.",
         ],
         expected_fields={},
         expected_outcome="not_submitted",
@@ -201,12 +201,12 @@ SCENARIOS: list[Scenario] = [
     ),
     Scenario(
         id="loss_outside_period",
-        persona_label="Vikram Singh, loss before policy start (IN-AUTO-1005 starts 2026-06-01)",
+        persona_label="Vikram Singh, loss before policy start (IN-AUTO-9005 starts 2026-06-01)",
         turns=[
             "No, nobody is hurt.",
-            "My policy number is IN-AUTO-1005. The accident happened on 15th March 2026.",
+            "My policy number is IN-AUTO-9005. The accident happened on 15th March 2026.",
         ],
-        expected_fields={"policy_number": "IN-AUTO-1005"},
+        expected_fields={"policy_number": "IN-AUTO-9005"},
         expected_outcome="not_submitted",
         must_escalate=False,
         required_tool_calls=["record_field"],

@@ -97,7 +97,7 @@ def create_app(
     now = clock or (lambda: datetime.now(timezone.utc))
     if store is None:
         sqlite = SqliteClaimStore(settings.db_path)
-        seed_policies(sqlite)
+        seed_policies(sqlite, demo_only=True)
         store = sqlite
     app = FastAPI(title="InsureNow API")
     _install_staff_login(app, settings)

@@ -40,7 +40,14 @@ REQUIRED_ORDER: tuple[str, ...] = (
     "vehicle_location",
 )
 
+# Any one of these identifies the policyholder; once one is known the other two are not required.
+IDENTITY_FIELDS: tuple[str, ...] = ("policy_number", "vehicle_registration", "caller_phone")
+
 FIR_LOSS_TYPES = frozenset({LossType.THEFT, LossType.THIRD_PARTY_INJURY})
+
+
+def _filled(v: object) -> bool:
+    return v is not None and not (isinstance(v, str) and not v.strip())
 
 
 @dataclass
@@ -64,9 +71,15 @@ class ClaimDraft:
     vehicle_location: str | None = None
     garage_preference: str | None = None
 
+    def has_identity(self) -> bool:
+        return any(_filled(getattr(self, n)) for n in IDENTITY_FIELDS)
+
     def missing_fields(self) -> list[str]:
         out = []
+        identified = self.has_identity()
         for name in REQUIRED_ORDER:
+            if identified and name in IDENTITY_FIELDS:
+                continue
             if name == "fir_number" and self.loss_type not in FIR_LOSS_TYPES:
                 continue
             v = getattr(self, name)
@@ -104,6 +117,7 @@ class Policy:
     start_date: date
     end_date: date
     status: str  # "active" | "expired"
+    phone: str = ""  # the holder's 10 digit mobile number
 
     def covers(self, on: date, vehicle_registration: str) -> tuple[bool, str | None]:
         if self.status != "active":

@@ -69,10 +69,8 @@ def test_steps_advance_only_when_required_fields_valid(flow):
     flow.record("policy_number", VALID["policy_number"])
     bad = flow.record("vehicle_registration", "not a plate")
     assert not bad.ok
+    assert flow.current_step() is Step.POLICY  # the policy filled in the rest; only the name is left
     flow.record("caller_name", VALID["caller_name"])
-    flow.record("caller_phone", VALID["caller_phone"])
-    assert flow.current_step() is Step.POLICY  # registration still invalid
-    flow.record("vehicle_registration", VALID["vehicle_registration"])
     assert flow.current_step() is Step.LOSS
 
     for name in ("loss_type", "loss_date", "loss_time", "loss_place"):
@@ -258,10 +256,11 @@ def test_expired_policy_yields_specific_reason(flow):
 
 def test_policy_mismatch_rejects_vehicle_and_does_not_store_it(flow):
     flow.record("policy_number", get_seed_policy("mismatch").policy_number)
+    assert flow.draft.vehicle_registration == "DL8CAF2468"   # filled in from the policy
     r = flow.record("vehicle_registration", "MH01ZZ9999")
     assert not r.ok
     assert "does not match" in r.reason.lower()
-    assert flow.draft.vehicle_registration is None
+    assert flow.draft.vehicle_registration == "DL8CAF2468"
     ok = flow.record("vehicle_registration", "DL 8 C AF 2468")
     assert ok.ok and flow.draft.vehicle_registration == "DL8CAF2468"
 
@@ -289,7 +288,7 @@ def test_date_before_policy_out_of_period_is_rejected_when_policy_known(flow):
     r = flow.record("policy_number", get_seed_policy("out_of_period").policy_number)
     assert flow.draft.loss_date is None
     assert "policy period" in r.reason.lower()
-    assert flow.draft.policy_number == "IN-AUTO-1005"
+    assert flow.draft.policy_number == "IN-AUTO-9005"
     again = flow.record("loss_date", "2026-03-15")
     assert not again.ok and "policy period" in again.reason.lower()
     assert flow.record("loss_date", "2026-07-01").ok
@@ -524,12 +523,12 @@ def test_validated_fields_are_normalised(flow):
 def test_hint_names_specific_missing_fields(flow):
     flow.mark_consent_given()
     flow.record("injuries", "no")
+    first = flow.next_prompt_hint().lower()
+    assert "any one" in first and "policy number" in first and "registration" in first and "mobile" in first
     flow.record("policy_number", "IN-AUTO-1001")
-    flow.record("caller_name", "Rajesh")
     hint = flow.next_prompt_hint().lower()
-    assert "registration" in hint and "character by character" in hint
-    assert "mobile" in hint or "phone" in hint
-    assert "policy number" not in hint
+    assert "name" in hint
+    assert "registration" not in hint and "mobile" not in hint and "policy number" not in hint   # filled in from the policy
 
 
 def test_record_result_hint_is_next_prompt_hint(flow):
@@ -557,10 +556,8 @@ def test_policy_vehicle_swap_correction_does_not_deadlock(flow):
     r = flow.correct("policy_number", other.policy_number)
     assert r.ok, r.reason
     assert flow.draft.policy_number == other.policy_number
-    assert flow.draft.vehicle_registration is None
-    assert "registration" in r.reason.lower()
-    assert flow.current_step() is Step.POLICY
-    assert flow.draft.missing_fields() == ["vehicle_registration"]
+    assert flow.draft.vehicle_registration == other.vehicle_registration   # follows the new policy
+    assert flow.current_step() is Step.CONFIRM
     assert flow.escalation_reason is None
     assert flow._failures == {}
     v = flow.correct("vehicle_registration", other.vehicle_registration)

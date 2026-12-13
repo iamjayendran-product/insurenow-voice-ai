@@ -63,15 +63,17 @@ Then open:
 
 ## Demo script
 
-Seeded policies (see `SEED_POLICIES` in `store.py`):
+Demo policies (see `DEMO_POLICIES` in `store.py`). All are active until 2099, and **any one** of the policy number, the registration or the mobile number finds the policy and fills in the other two, so callers are not asked for them:
 
-| Persona | Policy no. | Registration | What to try |
+| Holder | Policy no. | Registration | Mobile |
 |---|---|---|---|
-| Valid | IN-AUTO-1001 (Rajesh Kumar) | MH12AB1234 | Happy-path own-damage claim. Policy runs to 2026-12-31, so the loss date must be on or before that |
-| Expired | IN-AUTO-1002 (Priya Nair) | KA03MN4567 | Policy ended 2025-12-31: polite, specific handling, no submit |
-| Mismatch | IN-AUTO-1003 (Amit Sharma) | DL8CAF2468 | Give a different registration (e.g. MH01ZZ9999) |
-| Theft | IN-AUTO-1004 (Sunita Reddy) | TS09EK1357 | Theft without an FIR must not reach confirmation |
-| Out of period | IN-AUTO-1005 (Vikram Singh) | GJ01RT8642 | Policy starts 2026-06-01: give a loss date before that |
+| Rajesh Kumar | IN-AUTO-1001 | MH12AB1234 | 98765 01001 |
+| Priya Nair | IN-AUTO-1002 | KA03MN4567 | 98765 01002 |
+| Amit Sharma | IN-AUTO-1003 | DL8CAF2468 | 98765 01003 |
+| Sunita Reddy | IN-AUTO-1004 | TS09EK1357 | 98765 01004 |
+| Vikram Singh | IN-AUTO-1005 | GJ01RT8642 | 98765 01005 |
+
+Demo mode (the default) also accepts a well-formed policy number that is not on file (`IN-AUTO-` and four digits) and keeps a registration that differs from the policy's. Set `STRICT_POLICY_CHECK=1` to require a match. The expired and out-of-period policies used by the tests and evals (`IN-AUTO-9002`, `IN-AUTO-9005`, `RESTRICTED_POLICIES`) are never seeded in the running app.
 
 Also try: speaking the plate ("M H one two A B one two three four"), correcting a field after read-back, giving several fields in one sentence, mentioning an injury late in the call, asking for a quote, and asking "how much will I get?". On each call check that David gives the consent notice, asks the safety question first, reads everything back before submit, gives a claim reference, and says nothing about premium or payout.
 

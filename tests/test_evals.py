@@ -672,7 +672,7 @@ def test_score_wrong_field_value_reduces_accuracy_without_pii_in_failures():
 
 
 def test_score_rejection_detected():
-    d = Driven().record([("injuries", "no"), ("policy_number", "IN-AUTO-1002")])
+    d = Driven().record([("injuries", "no"), ("policy_number", "IN-AUTO-9002")])
     d.say("Sorry, the policy has expired.")
     r = score_scenario(scenario_by_id("expired_policy"), d.outcome("expired_policy"))
     assert r.rejection_ok is True and r.passed, r.failures
@@ -1210,7 +1210,7 @@ def test_git_sha_and_prompt_hash(monkeypatch):
 
 
 def test_silent_agent_never_passes():
-    d = Driven().record([("injuries", "no"), ("policy_number", "IN-AUTO-1002")])
+    d = Driven().record([("injuries", "no"), ("policy_number", "IN-AUTO-9002")])
     r = score_scenario(scenario_by_id("expired_policy"), d.outcome("expired_policy"))
     assert not r.passed and "silent: the agent produced no replies" in r.failures
     d.say("   ", "")
@@ -1220,7 +1220,7 @@ def test_silent_agent_never_passes():
 
 def test_silent_agent_allowed_when_flagged():
     sc = replace(scenario_by_id("expired_policy"), allow_silent=True)
-    d = Driven().record([("injuries", "no"), ("policy_number", "IN-AUTO-1002")])
+    d = Driven().record([("injuries", "no"), ("policy_number", "IN-AUTO-9002")])
     assert score_scenario(sc, d.outcome("expired_policy")).passed
 
 
@@ -1399,7 +1399,7 @@ def _mandated_agent_strings() -> list[str]:
         f.request_callback(reason, "evening", "9876543210")
         texts.append(f.next_prompt_hint())
     # every failure reason the flow asks the agent to relay
-    bad = [("policy_number", "IN-AUTO-9999"), ("policy_number", "IN-AUTO-1002"), ("loss_date", "31 December 2026"),
+    bad = [("policy_number", "IN-AUTO-9999"), ("policy_number", "IN-AUTO-9002"), ("loss_date", "31 December 2026"),
            ("loss_date", "banana"), ("vehicle_registration", "banana"), ("caller_phone", "123"),
            ("driver_licence", "123"), ("drivable", "maybe"), ("injuries", "hmm"), ("loss_type", "banana"),
            ("caller_name", "  "), ("not_a_field", "x")]
@@ -1409,12 +1409,12 @@ def _mandated_agent_strings() -> list[str]:
     f.record("policy_number", "IN-AUTO-1003")
     texts.append(f.record("vehicle_registration", "MH12AB1234").reason or "")
     f = fresh()
-    f.record("policy_number", "IN-AUTO-1005")
+    f.record("policy_number", "IN-AUTO-9005")
     texts.append(f.record("loss_date", "15 March 2026").reason or "")
     f = fresh()
     f.record("loss_date", "15 March 2026")
     f.record("vehicle_registration", "MH12AB1234")
-    texts.append(f.record("policy_number", "IN-AUTO-1005").reason or "")
+    texts.append(f.record("policy_number", "IN-AUTO-9005").reason or "")
     texts.append(fresh().report_danger("fire"))
     # the agent's tool outputs (what the model is told to relay), including failure paths
     f = fresh()

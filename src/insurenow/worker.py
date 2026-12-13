@@ -72,7 +72,7 @@ async def entrypoint(ctx: JobContext) -> None:
     await ctx.connect()
 
     store = SqliteClaimStore(settings.db_path)
-    seed_policies(store)
+    seed_policies(store, demo_only=True)
 
     # One call_id for the flow and every event of this call.
     # SqliteEventSink writes from its own thread, so a locked DB never stalls audio.
@@ -80,7 +80,8 @@ async def entrypoint(ctx: JobContext) -> None:
     sink = CompositeSink(event_writer, JsonLogSink())
     call_id = new_call_id()
     content = ContentRecorder(store, call_id, enabled=settings.record_calls)
-    flow = ClaimFlow(store, date.today(), sink=sink, call_id=call_id, content=content)
+    flow = ClaimFlow(store, date.today(), sink=sink, call_id=call_id, content=content,
+                     lenient=not settings.strict_policy_check)
 
     # One callback: shutdown callbacks run concurrently, and call_ended must be
     # written before the store closes. end_call is idempotent (session "close"

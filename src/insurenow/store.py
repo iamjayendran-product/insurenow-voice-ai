@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -15,6 +16,8 @@ from insurenow.telemetry import format_ts
 
 class ClaimStore(Protocol):
     def get_policy(self, number: str) -> Policy | None: ...
+    def find_policy_by_phone(self, phone: str) -> Policy | None: ...
+    def find_policy_by_registration(self, registration: str) -> Policy | None: ...
     def save_claim(self, draft: ClaimDraft) -> str: ...
     def save_callback(self, req: CallbackRequest) -> str: ...
     def list_claims(self) -> list[dict]: ...
@@ -86,7 +89,8 @@ class SqliteClaimStore:
                     vehicle_registration TEXT NOT NULL,
                     start_date TEXT NOT NULL,
                     end_date TEXT NOT NULL,
-                    status TEXT NOT NULL
+                    status TEXT NOT NULL,
+                    phone TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS claims (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -158,6 +162,7 @@ class SqliteClaimStore:
                 CREATE INDEX IF NOT EXISTS idx_eval_results_run ON eval_results (run_id);
                 """
             )
+            self._add_missing_columns(conn, "policies", (("phone", "TEXT NOT NULL DEFAULT ''"),))
             added = self._add_missing_columns(conn, "eval_runs", self._EVAL_RUN_ADDED_COLUMNS)
             if "verdict" in added:
                 # Older rows stored the gate result as `passed`, so recompute a release
@@ -205,19 +210,39 @@ class SqliteClaimStore:
         with self._tx(write=True) as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO policies (policy_number, holder_name, vehicle_registration,"
-                " start_date, end_date, status) VALUES (?,?,?,?,?,?)",
+                " start_date, end_date, status, phone) VALUES (?,?,?,?,?,?,?)",
                 (p.policy_number, p.holder_name, p.vehicle_registration,
-                 p.start_date.isoformat(), p.end_date.isoformat(), p.status),
+                 p.start_date.isoformat(), p.end_date.isoformat(), p.status, p.phone),
             )
 
     @staticmethod
     def _policy(r: sqlite3.Row) -> Policy:
         return Policy(r["policy_number"], r["holder_name"], r["vehicle_registration"],
-                      date.fromisoformat(r["start_date"]), date.fromisoformat(r["end_date"]), r["status"])
+                      date.fromisoformat(r["start_date"]), date.fromisoformat(r["end_date"]), r["status"],
+                      r["phone"] or "")
 
     def get_policy(self, number: str) -> Policy | None:
         with self._tx() as conn:
             r = conn.execute("SELECT * FROM policies WHERE policy_number = ?", (number,)).fetchone()
+        return None if r is None else self._policy(r)
+
+    def find_policy_by_phone(self, phone: str) -> Policy | None:
+        digits = re.sub(r"\D", "", phone or "")[-10:]
+        if len(digits) != 10:
+            return None
+        with self._tx() as conn:
+            r = conn.execute("SELECT * FROM policies WHERE phone = ? ORDER BY policy_number LIMIT 1",
+                             (digits,)).fetchone()
+        return None if r is None else self._policy(r)
+
+    def find_policy_by_registration(self, registration: str) -> Policy | None:
+        plate = re.sub(r"[\s-]", "", registration or "").upper()
+        if not plate:
+            return None
+        with self._tx() as conn:
+            r = conn.execute(
+                "SELECT * FROM policies WHERE REPLACE(REPLACE(UPPER(vehicle_registration), ' ', ''), '-', '') = ?"
+                " ORDER BY policy_number LIMIT 1", (plate,)).fetchone()
         return None if r is None else self._policy(r)
 
     def list_policies(self) -> list[Policy]:
@@ -403,23 +428,34 @@ class SqliteClaimStore:
         return run
 
 
-# Mock policyholders. Labels map via _SEED_LABELS.
-# "mismatch": a normal active policy; tests supply a registration other than
-# its own (e.g. MH01ZZ9999) to trigger the vehicle-mismatch reason.
-SEED_POLICIES: tuple[Policy, ...] = (
-    Policy("IN-AUTO-1001", "Rajesh Kumar", "MH12AB1234", date(2026, 1, 1), date(2026, 12, 31), "active"),
-    Policy("IN-AUTO-1002", "Priya Nair", "KA03MN4567", date(2025, 1, 1), date(2025, 12, 31), "expired"),
-    Policy("IN-AUTO-1003", "Amit Sharma", "DL8CAF2468", date(2026, 1, 1), date(2026, 12, 31), "active"),
-    Policy("IN-AUTO-1004", "Sunita Reddy", "TS09EK1357", date(2026, 1, 1), date(2026, 12, 31), "active"),
-    Policy("IN-AUTO-1005", "Vikram Singh", "GJ01RT8642", date(2026, 6, 1), date(2027, 5, 31), "active"),
+# Demo policyholders: every one is active until 2099, and any one of the policy number, the
+# registration or the mobile number finds it.
+DEMO_POLICIES: tuple[Policy, ...] = (
+    Policy("IN-AUTO-1001", "Rajesh Kumar", "MH12AB1234", date(2020, 1, 1), date(2099, 12, 31), "active", "9876501001"),
+    Policy("IN-AUTO-1002", "Priya Nair", "KA03MN4567", date(2020, 1, 1), date(2099, 12, 31), "active", "9876501002"),
+    Policy("IN-AUTO-1003", "Amit Sharma", "DL8CAF2468", date(2020, 1, 1), date(2099, 12, 31), "active", "9876501003"),
+    Policy("IN-AUTO-1004", "Sunita Reddy", "TS09EK1357", date(2020, 1, 1), date(2099, 12, 31), "active", "9876501004"),
+    Policy("IN-AUTO-1005", "Vikram Singh", "GJ01RT8642", date(2020, 1, 1), date(2099, 12, 31), "active", "9876501005"),
 )
 
+# Policies that exercise the refusal rules (expired, loss before the start date). The live app
+# never seeds them; tests and evals do.
+RESTRICTED_POLICIES: tuple[Policy, ...] = (
+    Policy("IN-AUTO-9002", "Priya Nair", "KA03MN4568", date(2025, 1, 1), date(2025, 12, 31), "expired", "9876509002"),
+    Policy("IN-AUTO-9005", "Vikram Singh", "GJ01RT8643", date(2026, 6, 1), date(2027, 5, 31), "active", "9876509005"),
+)
+
+SEED_POLICIES: tuple[Policy, ...] = DEMO_POLICIES + RESTRICTED_POLICIES
+
+# Labels map via _SEED_LABELS.
+# "mismatch": a normal active policy; tests supply a registration other than
+# its own (e.g. MH01ZZ9999) to trigger the vehicle-mismatch reason.
 _SEED_LABELS = {
     "valid": "IN-AUTO-1001",
-    "expired": "IN-AUTO-1002",
+    "expired": "IN-AUTO-9002",
     "mismatch": "IN-AUTO-1003",
     "theft": "IN-AUTO-1004",
-    "out_of_period": "IN-AUTO-1005",
+    "out_of_period": "IN-AUTO-9005",
 }
 
 
@@ -428,6 +464,6 @@ def get_seed_policy(label: str) -> Policy:
     return next(p for p in SEED_POLICIES if p.policy_number == number)
 
 
-def seed_policies(store: SqliteClaimStore) -> None:
-    for p in SEED_POLICIES:
+def seed_policies(store: SqliteClaimStore, *, demo_only: bool = False) -> None:
+    for p in (DEMO_POLICIES if demo_only else SEED_POLICIES):
         store.add_policy(p)

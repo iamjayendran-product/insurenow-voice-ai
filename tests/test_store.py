@@ -81,9 +81,25 @@ def test_callback_round_trip(store):
 def test_seed_idempotent(store):
     seed_policies(store)
     seed_policies(store)
-    assert len(SEED_POLICIES) == 5
-    assert len({p.policy_number for p in SEED_POLICIES}) == 5
-    assert len(store.list_policies()) == 5
+    assert len({p.policy_number for p in SEED_POLICIES}) == len(SEED_POLICIES) == 7
+    assert len(store.list_policies()) == 7
+
+
+def test_demo_seed_has_only_active_policies_until_2099():
+    from insurenow.store import DEMO_POLICIES
+    store = SqliteClaimStore(":memory:")
+    seed_policies(store, demo_only=True)
+    assert len(store.list_policies()) == len(DEMO_POLICIES) == 5
+    assert all(p.status == "active" and p.end_date.year == 2099 and p.phone for p in store.list_policies())
+
+
+def test_policy_is_found_by_phone_or_registration():
+    store = SqliteClaimStore(":memory:")
+    seed_policies(store, demo_only=True)
+    assert store.find_policy_by_phone("98765 01001").policy_number == "IN-AUTO-1001"
+    assert store.find_policy_by_phone("+91 9876501003").policy_number == "IN-AUTO-1003"
+    assert store.find_policy_by_registration("mh 12 ab-1234").policy_number == "IN-AUTO-1001"
+    assert store.find_policy_by_phone("9000000000") is None and store.find_policy_by_registration("ZZ99ZZ9999") is None
 
 
 def test_covers_reasons():

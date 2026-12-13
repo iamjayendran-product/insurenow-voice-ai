@@ -254,11 +254,11 @@ def test_bad_registration_emits_validation_failed_without_value(flow, sink):
 def test_reason_codes(flow, sink):
     flow.record("injuries", "no")
     flow.record("policy_number", "IN-AUTO-9999")
-    flow.record("policy_number", "IN-AUTO-1002")
+    flow.record("policy_number", "IN-AUTO-9002")
     flow.record("policy_number", "IN-AUTO-1001")
     flow.record("vehicle_registration", "MH01ZZ9999")
     flow.record("caller_name", "   ")
-    flow.record("loss_date", "2025-01-01")
+    flow.record("loss_date", "2019-01-01")
     flow.record("loss_date", "yesterday-ish")
     flow.record("favourite_colour", "blue")
     codes = [e.data["reason_code"] for e in of_type(sink, t.VALIDATION_FAILED)]

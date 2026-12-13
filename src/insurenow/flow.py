@@ -17,7 +17,7 @@ from enum import Enum
 from typing import Any, Callable
 
 from insurenow import telemetry as tm
-from insurenow.claim import FIR_LOSS_TYPES, CallbackRequest, ClaimDraft, LossType, Policy
+from insurenow.claim import FIR_LOSS_TYPES, IDENTITY_FIELDS, CallbackRequest, ClaimDraft, LossType, Policy
 from insurenow.store import ClaimStore
 from insurenow.telemetry import Clock, Event, EventSink, NullSink, new_call_id, safe_emit, utcnow
 from insurenow.validators import (
@@ -47,7 +47,9 @@ class Step(Enum):
 # Data-collection steps in call order, with the draft fields each one needs.
 STEP_FIELDS: dict[Step, tuple[str, ...]] = {
     Step.SAFETY: ("injuries",),
-    Step.POLICY: ("policy_number", "vehicle_registration", "caller_name", "caller_phone"),
+    # Any ONE of policy number, registration or mobile number identifies the caller (see
+    # ClaimDraft.missing_fields); the other two are then filled in from the policy or not needed.
+    Step.POLICY: ("policy_number", "vehicle_registration", "caller_phone", "caller_name"),
     Step.LOSS: ("loss_type", "loss_date", "loss_time", "loss_place"),
     Step.NARRATIVE: ("narrative", "driver_name", "driver_licence", "driver_is_insured"),
     Step.POLICE: ("police_informed", "fir_number"),
@@ -60,6 +62,7 @@ _POLICY_RE = re.compile(r"([A-Z]{2})([A-Z]{4})(\d{4})")
 # Speech-to-text often hears the spoken prefix "I N" as "I n e", "Inn" and so on. A spelled-out
 # "a u t o" before a digit arrives as AUT0, because a lone O next to digits reads as zero.
 _HEARD_AUTO_RE = re.compile(r"(?:ITS)?(?:IN|INE|INN)AUT[O0](\d{4})")
+_POLICY_NUMBER_RE = re.compile(r"IN-AUTO-\d{4}")
 _EARLIEST = date(1900, 1, 1)
 # Escalation reasons are a closed set: they reach events, logs and the callbacks
 # table, so caller or LLM free text is never kept (see normalise_reason).
@@ -296,7 +299,12 @@ class ClaimFlow:
         call_id: str | None = None,
         clock: Clock = utcnow,
         content: Any = None,
+        lenient: bool = False,
     ):
+        # lenient (demo mode): a well-formed policy number that is not on file is accepted as
+        # given, and a registration that differs from the policy's is kept.
+        self._lenient = lenient
+        self._auto: dict[str, str] = {}   # details filled in from a policy, not given by the caller
         self._content = content
         self._store = store
         self._today = today
@@ -311,7 +319,7 @@ class ClaimFlow:
         self._handlers: dict[str, Callable[[str], _Outcome]] = {
             "policy_number": self._handle_policy,
             "vehicle_registration": self._handle_registration,
-            "caller_phone": lambda v: _from_validation(validate_phone(v)),
+            "caller_phone": self._handle_phone,
             "driver_licence": lambda v: _from_validation(validate_licence(v)),
             "fir_number": lambda v: _from_validation(validate_fir(v)),
             "loss_date": self._handle_loss_date,
@@ -551,27 +559,75 @@ class ClaimFlow:
         if not v.ok:
             return _from_validation(v)
         if self._policy is not None:
-            ok, why = self._policy.covers(self._policy.start_date, v.value)
-            if not ok:
-                return _fail(_sayable(why))
-        return _Outcome(True, v.value, v.value)
+            if not self._lenient:
+                ok, why = self._policy.covers(self._policy.start_date, v.value)
+                if not ok:
+                    return _fail(_sayable(why))
+            return _Outcome(True, v.value, v.value)
+        policy = self._store.find_policy_by_registration(v.value)
+        if policy is None:
+            return _Outcome(True, v.value, v.value)
+        ok, why = policy.covers(policy.start_date, policy.vehicle_registration)
+        if not ok and not self._lenient:   # demo mode: no status or period check
+            return _fail(_sayable(why))
+        return _Outcome(True, v.value, v.value, note=self._adopt(policy, "vehicle_registration"))
+
+    def _handle_phone(self, text: str) -> _Outcome:
+        v = validate_phone(text)
+        if not v.ok:
+            return _from_validation(v)
+        if self._policy is not None:
+            return _Outcome(True, v.value, v.value)
+        policy = self._store.find_policy_by_phone(v.value)
+        if policy is None:
+            return _Outcome(True, v.value, v.value)
+        ok, why = policy.covers(policy.start_date, policy.vehicle_registration)
+        if not ok and not self._lenient:   # demo mode: no status or period check
+            return _fail(_sayable(why))
+        return _Outcome(True, v.value, v.value, note=self._adopt(policy, "caller_phone"))
 
     def _handle_policy(self, text: str) -> _Outcome:
         number = _canonical_policy_number(text)
         policy = self._store.get_policy(number) if number else None
         if policy is None:
+            if self._lenient and _POLICY_NUMBER_RE.fullmatch(number):
+                self._store_field("policy_number", number)   # accepted as given
+                return _Outcome(True, number, number)
             return _fail(
-                "I could not find a policy with that number. "
-                "Please check your policy document and read it out again."
+                "I could not find a policy with that number. Please check your policy document and read it out "
+                "again, or give the vehicle registration number or the mobile number on the policy instead."
             )
         # Status only here; the period is checked against the loss date below, so
         # a policy that lapsed after the incident is not wrongly refused.
         ok, why = policy.covers(policy.start_date, policy.vehicle_registration)
-        if not ok:
+        if not ok and not self._lenient:   # demo mode: no status or period check
             return _fail(_sayable(why))
+        note = self._adopt(policy, "policy_number")
+        return _Outcome(True, policy.policy_number, policy.policy_number, note=note)
+
+    def _adopt(self, policy: Policy, by: str) -> str | None:
+        """Make this the caller's policy and fill in what it knows (registration, mobile number)
+        so the caller is not asked for it. `by` is the field the caller just gave."""
+        for name, value in list(self._auto.items()):   # drop details filled from an earlier policy
+            if getattr(self.draft, name) == value:
+                self._clear_field(name)
+        self._auto.clear()
         self._set_policy(policy)
-        notes = [n for n in (self._recheck_vehicle(policy), self._recheck_loss_date(policy)) if n]
-        return _Outcome(True, policy.policy_number, policy.policy_number, note=" ".join(notes) or None)
+        notes: list[str | None] = []
+        if by != "vehicle_registration":
+            if self.draft.vehicle_registration is None:
+                self._store_field("vehicle_registration", policy.vehicle_registration)
+                self._auto["vehicle_registration"] = policy.vehicle_registration
+            elif not self._lenient:
+                notes.append(self._recheck_vehicle(policy))
+        if by != "caller_phone" and self.draft.caller_phone is None and policy.phone:
+            self._store_field("caller_phone", policy.phone)
+            self._auto["caller_phone"] = policy.phone
+        notes.append(self._recheck_loss_date(policy))
+        if by != "policy_number":
+            notes.append("Policy found: the policy number and the other policy details are filled in. "
+                         "Do not ask for them again.")
+        return " ".join(n for n in notes if n) or None
 
     def _recheck_vehicle(self, policy: Policy) -> str | None:
         """The newest policy wins; a stored vehicle that does not match it is cleared."""
@@ -668,7 +724,13 @@ class ClaimFlow:
                 return ("If the caller confirms, call confirm_and_submit; "
                         "if they change anything, correct it and read back again.")
             return "Read back everything using read_back, then ask the caller to confirm."
-        return " ".join(_ASK[n] for n in self._missing_in(step))
+        missing = self._missing_in(step)
+        if step is Step.POLICY and not self.draft.has_identity():
+            asks = ["Ask for ANY ONE of: the policy number, the vehicle registration number or the mobile "
+                    "number on the policy. One is enough; do not ask for the other two."]
+            asks += [_ASK[n] for n in missing if n not in IDENTITY_FIELDS]
+            return " ".join(asks)
+        return " ".join(_ASK[n] for n in missing)
 
     def _escalated_hint(self) -> str:
         first = ""
