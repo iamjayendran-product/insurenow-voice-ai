@@ -92,13 +92,15 @@ uv run python -m evals.run_evals  # release gate against the real agent
 
 ## Deploy on Railway (one service)
 
-`railway.json` builds the `Dockerfile` and starts `deploy/railway_start.py`, which runs the API and the agent worker in one container (a Railway volume attaches to one service, and both processes write the same SQLite file). If either process stops, the container exits and Railway restarts it.
+The `Dockerfile` builds the image, and `deploy/railway_start.py` runs the API and the agent worker in one container (a Railway volume attaches to one service, and both processes write the same SQLite file). If either process stops, the container exits and Railway restarts it.
+
+**Railway does not read `railway.json`** (it is kept only as a reference). Set these on the service itself, under **Settings → Deploy**: start command `uv run python -m deploy.railway_start`, health check path `/healthz` (timeout 120 s), restart policy *Always*, one replica. From the CLI, send a JSON patch on stdin to `railway environment edit`.
 
 1. In Railway: **New Project → Deploy from GitHub repo** → `insurenow-voice-ai`, and pick the branch.
 2. On the service, **add a volume** mounted at `/data`. The launcher puts the database there (`/data/insurenow.db`) whatever `DB_PATH` says. Without a volume the database is wiped on every redeploy.
 3. Add **variables**: `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `DEEPGRAM_API_KEY`, `CARTESIA_API_KEY`, `ANTHROPIC_API_KEY`, `STAFF_USER`, `STAFF_PASSWORD` (a long random password), and optionally `LLM_MODEL` and the `COST_*` rates. Do not set `PORT`: Railway sets it.
 4. **Settings → Networking → Generate Domain** (or add your own). Railway serves it over HTTPS, which the microphone needs.
-5. Deploy. Check that `/healthz` answers, that `/` places a call, and that `/dashboard.html` asks for the staff login.
+5. Deploy. A push to the tracked branch does not always start a build; run `railway redeploy --from-source -y` and confirm the deployed commit. Check that `/healthz` answers, that `/` places a call, and that `/dashboard.html` asks for the staff login.
 
 On Railway the staff login is required (`RAILWAY_ENVIRONMENT` is set): only the call page, its assets, `/token` and `/healthz` are public. If `STAFF_USER` or `STAFF_PASSWORD` is missing, every other page answers 503 rather than opening up. Keep one replica: a second one would have its own disk and its own worker.
 
