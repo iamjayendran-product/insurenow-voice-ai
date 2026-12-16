@@ -17,7 +17,9 @@ from enum import Enum
 from typing import Any, Callable
 
 from insurenow import telemetry as tm
-from insurenow.claim import FIR_LOSS_TYPES, IDENTITY_FIELDS, CallbackRequest, ClaimDraft, LossType, Policy
+from insurenow.claim import (
+    FIR_LOSS_TYPES, IDENTITY_FIELDS, OPTIONAL_FIELDS, CallbackRequest, ClaimDraft, LossType, Policy, _filled,
+)
 from insurenow.store import ClaimStore
 from insurenow.telemetry import Clock, Event, EventSink, NullSink, new_call_id, safe_emit, utcnow
 from insurenow.validators import (
@@ -98,7 +100,7 @@ _ASK: dict[str, str] = {
     "driver_licence": "Ask for the driver's licence number; read it back character by character.",
     "driver_is_insured": "Ask whether the driver is the insured person named on the policy.",
     "police_informed": "Ask whether the police were informed.",
-    "fir_number": "Ask for the FIR number; it is needed for this type of claim.",
+    "fir_number": "Ask for the FIR number, if one has been filed for this type of claim.",
     "drivable": "Ask whether the vehicle can be driven.",
     "vehicle_location": "Ask where the vehicle is now.",
 }
@@ -234,6 +236,18 @@ def normalise_reason(text: str | None) -> str:
     return "other"
 
 
+_HURRY_RE = re.compile(
+    r"\b(urgent(ly)?|hurry|hurried|in a rush|rushing|asap|speed (it |this |things )?up|"
+    r"make it quick|be quick|quickly|faster|quick as)\b", re.I)
+_NOT_HURRY_RE = re.compile(
+    r"\b(not|no|n't|never)\s+(\w+\s+){0,2}(urgent|hurry|rush|rushing)\b|\bno need to (rush|hurry)\b", re.I)
+
+
+def wants_speed(text: str) -> bool:
+    """True when the caller asks to hurry ("it's urgent", "please hurry", "speed it up"), unless negated."""
+    return bool(_HURRY_RE.search(text)) and not _NOT_HURRY_RE.search(text)
+
+
 def mentions_danger(text: str) -> bool:
     """True when the text has a non-negated injury/danger word ("my friend is bleeding")."""
     words = _tokens(text)
@@ -304,6 +318,8 @@ class ClaimFlow:
         # lenient (demo mode): a well-formed policy number that is not on file is accepted as
         # given, and a registration that differs from the policy's is kept.
         self._lenient = lenient
+        self._skipped: set[str] = set()   # optional details the caller chose not to give
+        self._hurry = False               # the caller is in a hurry: no optional details are asked
         self._auto: dict[str, str] = {}   # details filled in from a policy, not given by the caller
         self._content = content
         self._store = store
@@ -403,15 +419,19 @@ class ClaimFlow:
             return Step.DONE
         if not self._consent:
             return Step.CONSENT
-        missing = self.draft.missing_fields()
         for step, names in STEP_FIELDS.items():
-            if any(n in missing for n in names):
+            if self._pending(names):
                 return step
         return Step.CONFIRM
 
-    def _missing_in(self, step: Step) -> list[str]:
+    def _pending(self, names: tuple[str, ...]) -> list[str]:
+        """Required details still missing, plus optional ones not yet given or skipped."""
         missing = self.draft.missing_fields()
-        return [n for n in STEP_FIELDS.get(step, ()) if n in missing]
+        gaps = [] if self._hurry else [g for g in self.draft.optional_gaps() if g not in self._skipped]
+        return [n for n in names if n in missing or n in gaps]
+
+    def _missing_in(self, step: Step) -> list[str]:
+        return self._pending(STEP_FIELDS.get(step, ()))
 
     # ---- state changes (kept separate so events can be emitted later) -----
 
@@ -431,14 +451,21 @@ class ClaimFlow:
         self._policy = policy
         self._store_field("policy_number", policy.policy_number)
 
-    def _register_failure(self, name: str, reason: str | None) -> None:
+    def _register_failure(self, name: str, reason: str | None) -> bool:
+        """Count a failed attempt. True when an optional detail was given up on (it is skipped)."""
         self._failures[name] = self._failures.get(name, 0) + 1
         self._emit_validation_failed(name, reason, self._failures[name])
         if name == "injuries":  # fail safe: an unclear safety answer is never "validation"
             if self._failures[name] >= MAX_UNCLEAR_SAFETY:
                 self._escalate("injury")
+        elif name in OPTIONAL_FIELDS:   # an optional detail never ends the call: give up on it
+            if self._failures[name] >= MAX_FAILURES:
+                self._skipped.add(name)
+                self._failures.pop(name, None)
+                return True
         elif self._failures[name] >= MAX_FAILURES:
             self._escalate("validation")
+        return False
 
     def _reset_failures(self, name: str) -> None:
         self._failures.pop(name, None)
@@ -485,9 +512,13 @@ class ClaimFlow:
         if not outcome.ok:
             if at_confirm:  # the caller disowned something; never submit the old read-back
                 self._invalidate_read_back()
-            self._register_failure(field, outcome.reason)
-            return self._result(False, field, None, outcome.reason)
+            gave_up = self._register_failure(field, outcome.reason)
+            reason = outcome.reason
+            if gave_up:
+                reason = f"{reason} That is fine: this detail is optional and can be collected later."
+            return self._result(False, field, None, reason)
         self._reset_failures(field)
+        self._skipped.discard(field)
         if field != "policy_number":  # the policy handler stores via _set_policy
             self._store_field(field, outcome.stored)
         self.emit_event(tm.FIELD_RECORDED, field=field, data={"ok": True})
@@ -499,6 +530,28 @@ class ClaimFlow:
         if field == "injuries" and outcome.stored is True:
             self._escalate("injury")
         return self._result(True, field, outcome.shown, outcome.note)
+
+    def skip(self, field: str) -> RecordResult:
+        """The caller does not want to give an optional detail now; it can be collected later."""
+        if field not in OPTIONAL_FIELDS:
+            reason = f"{field} is required and cannot be skipped."
+            self._emit_validation_failed(field if field in _DRAFT_FIELDS else None, reason, 0)
+            return self._result(False, field, None, reason)
+        if self.claim_reference is not None:
+            return self._result(False, field, None, "The claim has already been submitted.")
+        if not _filled(getattr(self.draft, field)):
+            self._skipped.add(field)
+        self._reset_failures(field)
+        return self._result(True, field, None, "Skipped: it can be collected later.")
+
+    def skip_optional(self) -> RecordResult:
+        """The caller is in a hurry: skip every optional detail, now and for the rest of the call."""
+        if self.claim_reference is not None:
+            return self._result(False, "optional details", None, "The claim has already been submitted.")
+        self._hurry = True
+        return self._result(True, "optional details", None,
+                            "The caller is in a hurry: the optional details are skipped and will be collected later. "
+                            "Do not ask for them.")
 
     def correct(self, field: str, value: str) -> RecordResult:
         """Same rules as record(). Any correction, even a rejected one, voids the read-back."""
@@ -728,9 +781,16 @@ class ClaimFlow:
         if step is Step.POLICY and not self.draft.has_identity():
             asks = ["Ask for ANY ONE of: the policy number, the vehicle registration number or the mobile "
                     "number on the policy. One is enough; do not ask for the other two."]
-            asks += [_ASK[n] for n in missing if n not in IDENTITY_FIELDS]
+            asks += [self._ask(n) for n in missing if n not in IDENTITY_FIELDS]
             return " ".join(asks)
-        return " ".join(_ASK[n] for n in missing)
+        return " ".join(self._ask(n) for n in missing)
+
+    @staticmethod
+    def _ask(name: str) -> str:
+        if name in OPTIONAL_FIELDS:
+            return (_ASK[name] + " This one is optional: if the caller does not have it or prefers to skip, "
+                    "call skip_field and move on; it can be collected later.")
+        return _ASK[name]
 
     def _escalated_hint(self) -> str:
         first = ""
@@ -752,7 +812,15 @@ class ClaimFlow:
             f"Give the claim reference {self.claim_reference} (say it as {spelled}). "
             f"Explain that a surveyor will contact them and to keep these documents ready: {docs}. "
             "Make no promises about the claim outcome, money or timelines."
+            + self._later_hint()
         )
+
+    def _later_hint(self) -> str:
+        gaps = self.draft.optional_gaps()
+        if not gaps:
+            return ""
+        what = ", ".join(_LABELS[g].lower() for g in gaps)
+        return f" Also tell the caller that the surveyor will collect the missing details ({what}) later."
 
 
 # ---- spoken formatting (module level, pure) ---------------------------------

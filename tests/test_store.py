@@ -43,13 +43,12 @@ def test_sequence_increments(store):
     assert store.save_claim(ClaimDraft()) == "CLM-2026-000002"
 
 
-def test_theft_without_fir_missing():
+def test_fir_and_driver_details_are_optional():
     d = ClaimDraft(loss_type=LossType.THEFT, police_informed=False)
-    assert "fir_number" in d.missing_fields()
-    d2 = ClaimDraft(loss_type=LossType.OWN_DAMAGE)
-    assert "fir_number" not in d2.missing_fields()
-    d3 = ClaimDraft(loss_type=LossType.THEFT, fir_number="12/2026")
-    assert "fir_number" not in d3.missing_fields()
+    assert not {"fir_number", "driver_name", "driver_licence", "driver_is_insured"} & set(d.missing_fields())
+    assert "fir_number" in d.optional_gaps()                    # still asked, but never required
+    assert "fir_number" not in ClaimDraft(loss_type=LossType.OWN_DAMAGE).optional_gaps()
+    assert "fir_number" not in ClaimDraft(loss_type=LossType.THEFT, fir_number="12/2026").optional_gaps()
 
 
 def test_false_boolean_is_answered():

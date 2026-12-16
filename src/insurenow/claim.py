@@ -43,6 +43,10 @@ REQUIRED_ORDER: tuple[str, ...] = (
 # Any one of these identifies the policyholder; once one is known the other two are not required.
 IDENTITY_FIELDS: tuple[str, ...] = ("policy_number", "vehicle_registration", "caller_phone")
 
+# Asked once, but the caller may skip them: a claim is logged without them and the surveyor collects
+# them later. (fir_number is only asked for the loss types in FIR_LOSS_TYPES.)
+OPTIONAL_FIELDS: tuple[str, ...] = ("driver_name", "driver_licence", "driver_is_insured", "fir_number")
+
 FIR_LOSS_TYPES = frozenset({LossType.THEFT, LossType.THIRD_PARTY_INJURY})
 
 
@@ -80,12 +84,18 @@ class ClaimDraft:
         for name in REQUIRED_ORDER:
             if identified and name in IDENTITY_FIELDS:
                 continue
-            if name == "fir_number" and self.loss_type not in FIR_LOSS_TYPES:
+            if name in OPTIONAL_FIELDS:
                 continue
-            v = getattr(self, name)
-            if v is None or (isinstance(v, str) and not v.strip()):
+            if not _filled(getattr(self, name)):
                 out.append(name)
         return out
+
+    def optional_gaps(self) -> list[str]:
+        """Optional details not given yet (FIR number only counts for theft and third-party injury)."""
+        return [n for n in REQUIRED_ORDER
+                if n in OPTIONAL_FIELDS
+                and not (n == "fir_number" and self.loss_type not in FIR_LOSS_TYPES)
+                and not _filled(getattr(self, n))]
 
     def to_dict(self) -> dict:
         d = {}

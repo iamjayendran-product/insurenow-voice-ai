@@ -22,10 +22,10 @@ from livekit.agents import Agent, AgentSession, function_tool
 from livekit.plugins import anthropic, cartesia, deepgram, silero
 from livekit.plugins.turn_detector.english import EnglishModel
 
-from insurenow.claim import ClaimDraft
+from insurenow.claim import OPTIONAL_FIELDS, ClaimDraft
 from insurenow.config import Settings
 from insurenow import telemetry as tm
-from insurenow.flow import ESCALATION_REASONS, ClaimFlow, RecordResult, mentions_danger
+from insurenow.flow import ESCALATION_REASONS, ClaimFlow, RecordResult, mentions_danger, wants_speed
 from insurenow.telemetry import MetricsMapper, safe_emit
 
 logger = logging.getLogger("insurenow.agent")
@@ -34,6 +34,8 @@ logger = logging.getLogger("insurenow.agent")
 FIELD_NAMES: tuple[str, ...] = tuple(f.name for f in fields(ClaimDraft))
 # Built at runtime so the tool schema's `field` is an enum of exactly these names.
 FieldName = Literal[FIELD_NAMES]  # type: ignore[valid-type]
+
+OptionalFieldName = Literal[OPTIONAL_FIELDS]  # type: ignore[valid-type]
 
 # Callback reasons the model may give: the closed escalation set minus
 # "validation", which only the flow itself raises.
@@ -80,6 +82,8 @@ You are David, InsureNow's AI assistant, on a phone call with an InsureNow polic
 - If record_field says the value was not recorded, tell the caller the reason in one sentence and ask again.
 - Each tool result tells you what to ask next. Follow it.
 - To find the caller's policy, any ONE of the policy number, the vehicle registration number or the mobile number is enough. Ask for just one, and never ask for the other two.
+- The driver's name, licence number and whether the driver is insured, and the FIR number, are optional. Ask once. If the caller does not have it, does not know it or would rather give it later, call skip_field and move on without pressing. Everything else is required.
+- If the caller says it is urgent, asks you to hurry or to speed up, call skip_optional_details at once, say briefly that you will be quick, and do not ask any optional detail. Then ask only for what is still required and submit.
 - If the caller changes something they already gave, call correct_field with the new value.
 - Read vehicle registration plates, policy numbers and phone numbers back character by character, slowly.
 
@@ -202,6 +206,32 @@ class DavidAgent(Agent):
             value: The caller's answer in their own words, for example "no one is hurt", "MH 12 AB 1234", "yesterday evening", "yes".
         """
         return await self._record(self._flow.record, field, value)
+
+    @function_tool
+    async def skip_field(self, field: OptionalFieldName) -> str:
+        """Skip an OPTIONAL detail (driver name, driver licence, whether the driver is insured, FIR number) when the caller does not have it or prefers to give it later. The claim can still be logged.
+
+        Args:
+            field: The optional detail being skipped.
+        """
+        try:
+            result = self._flow.skip(field)
+        except Exception as e:  # noqa: BLE001 - never raise into the LLM
+            logger.error("skip failed: %s", type(e).__name__)
+            return _GENERIC_FAILURE
+        await self.publish(result)
+        return _record_instruction(result)
+
+    @function_tool
+    async def skip_optional_details(self) -> str:
+        """Skip ALL optional details (driver details and FIR number) because the caller is in a hurry, says it is urgent, or asks to speed up. The claim is still logged, and the surveyor collects them later."""
+        try:
+            result = self._flow.skip_optional()
+        except Exception as e:  # noqa: BLE001 - never raise into the LLM
+            logger.error("skip failed: %s", type(e).__name__)
+            return _GENERIC_FAILURE
+        await self.publish(result)
+        return _record_instruction(result)
 
     @function_tool
     async def correct_field(self, field: FieldName, value: str) -> str:
@@ -343,8 +373,11 @@ def attach_session_telemetry(session: Any, flow: ClaimFlow, *, model: str | None
 
     def on_transcript(ev: Any) -> None:
         try:
-            if ev.is_final and mentions_danger(ev.transcript or ""):
+            text = ev.transcript or ""
+            if ev.is_final and mentions_danger(text):
                 flow.emit_event(tm.DANGER_SIGNAL)
+            if ev.is_final and wants_speed(text):   # enforced in code, not left to the model
+                flow.skip_optional()
         except Exception as e:  # noqa: BLE001
             logger.warning("transcript telemetry failed: %s", type(e).__name__)
 

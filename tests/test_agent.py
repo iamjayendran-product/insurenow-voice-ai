@@ -334,7 +334,7 @@ def test_agent_uses_system_prompt(agent):
     assert agent.instructions == SYSTEM_PROMPT
     names = {t.info.name for t in agent.tools}
     assert names == {"record_field", "correct_field", "report_danger", "request_callback",
-                     "read_back_details", "confirm_and_submit"}
+                     "read_back_details", "confirm_and_submit", "skip_field", "skip_optional_details"}
     for t in agent.tools:
         assert t.info.description and len(t.info.description) > 20
 
