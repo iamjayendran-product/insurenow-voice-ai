@@ -20,6 +20,7 @@ class Settings:
     staff_password: str | None = None
     require_login: bool = False          # True on Railway: without a login the private pages fail closed
     endpointing_min_delay: float = 0.3   # s of silence before the agent decides the caller has finished (LiveKit's default is 0.5)
+    vad_min_silence: float = 0.3         # s of silence before the voice detector ends a speech segment (0.55 is its default)
     timezone: str = "Asia/Kolkata"       # what "today" means on a call (the caller's zone, not the server's)
     token_per_ip: int = 5                # /token requests allowed per IP per token_window_s (0 = off)
     token_global: int = 60               # /token requests allowed overall per token_window_s (0 = off)
@@ -70,6 +71,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         staff_user=env.get("STAFF_USER") or None,
         staff_password=env.get("STAFF_PASSWORD") or None,
         endpointing_min_delay=_float(env, "ENDPOINTING_MIN_DELAY", 0.3, 0.1, 2.0),
+        vad_min_silence=_float(env, "VAD_MIN_SILENCE", 0.3, 0.1, 1.0),
         timezone=env.get("TIMEZONE") or "Asia/Kolkata",
         token_per_ip=_int(env, "TOKEN_RATE_PER_IP", 5),
         token_global=_int(env, "TOKEN_RATE_GLOBAL", 60),

@@ -598,3 +598,16 @@ def test_endpointing_wait_is_shortened_and_configurable(monkeypatch):
 def test_prompt_has_david_acknowledge_before_saving():
     low = SYSTEM_PROMPT.lower()
     assert "before you call record_field" in low and "acknowledgement" in low
+
+
+def test_vad_silence_timer_is_lowered_and_configurable(monkeypatch):
+    from insurenow.config import load_settings
+
+    base = {"LIVEKIT_URL": "wss://x", "LIVEKIT_API_KEY": "k", "LIVEKIT_API_SECRET": "s"}
+    assert load_settings(base).vad_min_silence == 0.3
+    assert load_settings({**base, "VAD_MIN_SILENCE": "0.45"}).vad_min_silence == 0.45
+    seen = {}
+    import insurenow.agent as agent_mod
+    monkeypatch.setattr(agent_mod.silero.VAD, "load", lambda **kw: seen.update(kw) or object())
+    agent_mod.load_vad(0.3)
+    assert seen == {"min_silence_duration": 0.3}

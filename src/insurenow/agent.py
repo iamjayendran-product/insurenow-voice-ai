@@ -430,9 +430,12 @@ def attach_session_telemetry(session: Any, flow: ClaimFlow, *, model: str | None
 _BUILD = object()  # sentinel: construct the default component
 
 
-def load_vad() -> Any:
-    """Load the voice activity detector (called in the worker's prewarm)."""
-    return silero.VAD.load()
+def load_vad(min_silence_s: float = 0.3) -> Any:
+    """Load the voice activity detector (called in the worker's prewarm).
+
+    The detector's own silence timer (0.55 s by default) sets a floor under the endpointing wait, so
+    it is lowered together with ENDPOINTING_MIN_DELAY; otherwise the shorter wait changes nothing."""
+    return silero.VAD.load(min_silence_duration=min_silence_s)
 
 
 def build_session(settings: Settings, *, vad: Any = _BUILD, turn_detector: Any = _BUILD) -> AgentSession:

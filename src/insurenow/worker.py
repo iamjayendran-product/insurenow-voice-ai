@@ -42,7 +42,7 @@ logger = logging.getLogger("insurenow.worker")
 def prewarm(proc: JobProcess) -> None:
     """Load the VAD once per process, before jobs arrive."""
     install_pii_log_filter()  # also runs here: job processes are spawned fresh
-    proc.userdata["vad"] = load_vad()
+    proc.userdata["vad"] = load_vad(load_settings().vad_min_silence)
 
 
 server = AgentServer(setup_fnc=prewarm)
