@@ -369,6 +369,7 @@ def test_build_session_constructs_offline(monkeypatch):
     session, sentinel = run(make())
     assert isinstance(session, AgentSession)
     assert session.turn_detection is sentinel
+    assert session.options.endpointing["min_delay"] == 0.3
     assert session.llm.model == "claude-haiku-5-5"
 
 
@@ -581,3 +582,19 @@ def test_greeting_has_no_recording_notice():
 
     low = GREETING.lower()
     assert "audio" not in low and "recording" not in low and "saved" not in low
+
+
+def test_endpointing_wait_is_shortened_and_configurable(monkeypatch):
+    from insurenow.config import load_settings
+
+    base = {"LIVEKIT_URL": "wss://x", "LIVEKIT_API_KEY": "k", "LIVEKIT_API_SECRET": "s"}
+    assert load_settings({**base}).endpointing_min_delay == 0.3
+    assert load_settings({**base, "ENDPOINTING_MIN_DELAY": "0.45"}).endpointing_min_delay == 0.45
+    assert load_settings({**base, "ENDPOINTING_MIN_DELAY": "0"}).endpointing_min_delay == 0.1   # clamped
+    with pytest.raises(ValueError):
+        load_settings({**base, "ENDPOINTING_MIN_DELAY": "fast"})
+
+
+def test_prompt_has_david_acknowledge_before_saving():
+    low = SYSTEM_PROMPT.lower()
+    assert "before you call record_field" in low and "acknowledgement" in low

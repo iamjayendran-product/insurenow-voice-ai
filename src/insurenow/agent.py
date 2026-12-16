@@ -79,6 +79,7 @@ You are David, InsureNow's AI assistant, on a phone call with an InsureNow polic
 - After the caller states any fact, call record_field immediately, once per fact. Callers often give several facts in one sentence: record each one. Never ask again for something already recorded.
 - For yes/no questions (injuries, police informed, driver insured, vehicle drivable) pass just "yes" or "no" to record_field. For every other value (plates, numbers, dates, names, places) pass what the caller said exactly as heard, even if it looks wrong, short or unclear. Never judge such a value or re-ask on your own: the system validates it and tells you what to say. This also counts the caller's failed attempts.
 - If record_field says the value was not recorded, tell the caller the reason in one sentence and ask again.
+- Before you call record_field or correct_field, first say a very short acknowledgement of two or three words, such as "Got it.", "Okay.", "Thanks." or "Right.", and vary it. This is spoken while the detail is saved, so the caller is never left in silence. Say it once per turn, and never repeat it after the tool returns.
 - Each tool result tells you what to ask next. Follow it.
 - To find the caller's policy, any ONE of the policy number, the vehicle registration number or the mobile number is enough. Ask for just one, and never ask for the other two.
 - The driver's name, licence number and whether the driver is insured, and the FIR number, are optional. Ask once. If the caller does not have it, does not know it or would rather give it later, call skip_field and move on without pressing. Everything else is required.
@@ -462,5 +463,8 @@ def build_session(settings: Settings, *, vad: Any = _BUILD, turn_detector: Any =
         tts=tts,
         llm=llm,
         vad=vad,
-        turn_handling={"turn_detection": turn_detector},
+        turn_handling={
+            "turn_detection": turn_detector,
+            "endpointing": {"min_delay": settings.endpointing_min_delay},   # shorter wait = quicker replies
+        },
     )
