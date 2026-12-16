@@ -92,7 +92,8 @@ _ASK: dict[str, str] = {
     "caller_name": "Ask for the caller's full name.",
     "caller_phone": "Ask for the caller's 10 digit mobile number; read it back in groups.",
     "loss_type": "Ask what happened: accident damage, theft, third party injury or property, fire, flood or glass.",
-    "loss_date": "Ask for the date of the incident.",
+    "loss_date": "Ask for the date of the incident. Do not ask for the year: the day and month are enough; "
+                 "today, yesterday or a weekday such as last Friday also work.",
     "loss_time": "Ask roughly what time it happened.",
     "loss_place": "Ask where it happened.",
     "narrative": "Ask the caller to describe briefly what happened.",
@@ -769,9 +770,8 @@ class ClaimFlow:
         if step is Step.DONE:
             return self._done_hint()
         if step is Step.CONSENT:
-            return ("Greet the caller, say this call is processed only to register their claim, "
-                    "that the conversation text is saved, and that no audio is stored, then ask whether anyone "
-                    "is injured or in danger.")
+            return ("Greet the caller, say you are here to register their motor claim, then ask whether "
+                    "anyone is injured or in danger.")
         if step is Step.CONFIRM:
             if self.read_back_done:
                 return ("If the caller confirms, call confirm_and_submit; "

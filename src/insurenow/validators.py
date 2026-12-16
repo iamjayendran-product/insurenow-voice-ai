@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 _DIGIT_WORDS = {
     "zero": "0", "oh": "0", "one": "1", "two": "2", "three": "3", "four": "4",
@@ -80,6 +80,54 @@ _DATE_FORMATS = (
 )
 
 
+# Without a year: the current year is assumed, and a day that has not come yet this year rolls back
+# to the previous one (an incident is never in the future).
+_DATE_FORMATS_NO_YEAR = ("%d %B", "%d %b", "%B %d", "%b %d", "%d/%m", "%d-%m", "%d.%m")
+
+
+def _parse_without_year(cleaned: str, today: date) -> date | None:
+    for fmt in _DATE_FORMATS_NO_YEAR:
+        for year in range(today.year, today.year - 5, -1):   # a few years back covers 29 February
+            try:
+                d = datetime.strptime(f"{cleaned} {year}", f"{fmt} %Y").date()
+            except ValueError:
+                continue
+            if d <= today:
+                return d
+    return None
+
+
+_NUMBER_WORDS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+                 "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_DAYS_AGO_RE = re.compile(r"\b(\d{1,2}|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+days?\s+ago\b")
+_WEEKDAY_RE = re.compile(r"(?:(?:on|last|this past|past|the)\s+)*(" + "|".join(_WEEKDAYS) + r")")
+
+
+def _parse_relative(text: str, today: date) -> date | None:
+    """"today", "yesterday", "the day before yesterday", "3 days ago", "a week ago", "last Friday".
+    A weekday means its latest occurrence before today."""
+    t = re.sub(r"[,.]", " ", text.lower())
+    t = re.sub(r"\s+", " ", t).strip()
+    if "day before yesterday" in t:
+        return today - timedelta(days=2)
+    if re.search(r"\b(yesterday|last night)\b", t):
+        return today - timedelta(days=1)
+    if re.search(r"\b(today|tonight|this (morning|afternoon|evening)|just now)\b", t):
+        return today
+    m = _DAYS_AGO_RE.search(t)
+    if m:
+        n = int(m.group(1)) if m.group(1).isdigit() else _NUMBER_WORDS[m.group(1)]
+        return today - timedelta(days=n)
+    if re.search(r"\b(a|one) week ago\b", t):
+        return today - timedelta(days=7)
+    m = _WEEKDAY_RE.fullmatch(t)
+    if m:
+        back = (today.weekday() - _WEEKDAYS.index(m.group(1))) % 7 or 7
+        return today - timedelta(days=back)
+    return None
+
+
 def validate_loss_date(
     text: str, today: date, policy_start: date, policy_end: date
 ) -> ValidationResult:
@@ -95,7 +143,11 @@ def validate_loss_date(
         except ValueError:
             continue
     if parsed is None:
-        return _fail("I could not understand that date. Please say it like 31 October 2026.")
+        parsed = _parse_without_year(cleaned, today)
+    if parsed is None:
+        parsed = _parse_relative(text, today)
+    if parsed is None:
+        return _fail("I could not understand that date. Please say it like 31 October, or say yesterday.")
     if parsed > today:
         return _fail("That date is in the future. Please give the date the incident happened.")
     if parsed < policy_start or parsed > policy_end:

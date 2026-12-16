@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import date
 
 from dotenv import load_dotenv
 
@@ -30,6 +29,7 @@ from insurenow.agent import (  # noqa: E402
     build_session,
     load_vad,
 )
+from insurenow.clock import local_today  # noqa: E402
 from insurenow.config import load_settings  # noqa: E402
 from insurenow.content import ContentRecorder  # noqa: E402
 from insurenow.flow import ClaimFlow  # noqa: E402
@@ -80,7 +80,7 @@ async def entrypoint(ctx: JobContext) -> None:
     sink = CompositeSink(event_writer, JsonLogSink())
     call_id = new_call_id()
     content = ContentRecorder(store, call_id, enabled=settings.record_calls)
-    flow = ClaimFlow(store, date.today(), sink=sink, call_id=call_id, content=content,
+    flow = ClaimFlow(store, local_today(settings.timezone), sink=sink, call_id=call_id, content=content,
                      lenient=not settings.strict_policy_check)
 
     # One callback: shutdown callbacks run concurrently, and call_ended must be

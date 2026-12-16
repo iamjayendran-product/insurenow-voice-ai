@@ -259,7 +259,7 @@ def test_reason_codes(flow, sink):
     flow.record("vehicle_registration", "MH01ZZ9999")
     flow.record("caller_name", "   ")
     flow.record("loss_date", "2019-01-01")
-    flow.record("loss_date", "yesterday-ish")
+    flow.record("loss_date", "some time ago")
     flow.record("favourite_colour", "blue")
     codes = [e.data["reason_code"] for e in of_type(sink, t.VALIDATION_FAILED)]
     assert codes == ["policy_not_found", "policy_expired", "vehicle_mismatch", "blank",

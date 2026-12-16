@@ -117,7 +117,7 @@ Back up the `data` volume: it holds claims and call transcripts. Decide how long
 
 ## Privacy
 
-Licence, phone and policy numbers are masked in logs, events and every API response except `/metrics/calls/{id}/content`. That endpoint serves the call's transcript, tool calls and the claim values as the caller said them (the Transcripts, Messages and Structured Outputs tabs). They are saved when `RECORD_CALLS` is on (the default), in their own tables, never in events or logs, and David tells the caller the conversation text is saved. **The API has no authentication**: keep it on localhost. No audio is stored. Claim rows in SQLite hold the values as given, so treat `insurenow.db` as sensitive.
+Licence, phone and policy numbers are masked in logs, events and every API response except `/metrics/calls/{id}/content`. That endpoint serves the call's transcript, tool calls and the claim values as the caller said them (the Transcripts, Messages and Structured Outputs tabs). They are saved when `RECORD_CALLS` is on (the default), in their own tables, never in events or logs, and the call page tells the caller the conversation text is saved (David's greeting no longer says so). **The API has no authentication**: keep it on localhost. No audio is stored. Claim rows in SQLite hold the values as given, so treat `insurenow.db` as sensitive.
 
 ## Swapping vendors and moving to Postgres
 

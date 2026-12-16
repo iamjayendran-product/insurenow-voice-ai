@@ -102,7 +102,7 @@ def test_loss_date_invalid_calendar():
 
 
 def test_loss_date_garbage():
-    assert not validate_loss_date("yesterday-ish", TODAY, START, END).ok
+    assert not validate_loss_date("some time ago", TODAY, START, END).ok
 
 
 def test_loss_date_today_ok():

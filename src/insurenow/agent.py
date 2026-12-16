@@ -57,7 +57,6 @@ SUPPORTED_TTS = ("cartesia",)
 
 GREETING = (
     "Hello, this is David, InsureNow's AI assistant, here for your motor claim. "
-    "This call is only to register your claim: the conversation text is saved, and no audio recording is stored. "
     "First, is anyone injured or in danger right now?"
 )
 
@@ -84,6 +83,7 @@ You are David, InsureNow's AI assistant, on a phone call with an InsureNow polic
 - To find the caller's policy, any ONE of the policy number, the vehicle registration number or the mobile number is enough. Ask for just one, and never ask for the other two.
 - The driver's name, licence number and whether the driver is insured, and the FIR number, are optional. Ask once. If the caller does not have it, does not know it or would rather give it later, call skip_field and move on without pressing. Everything else is required.
 - If the caller says it is urgent, asks you to hurry or to speed up, call skip_optional_details at once, say briefly that you will be quick, and do not ask any optional detail. Then ask only for what is still required and submit.
+- For any date, never ask for the year and never insist on it. The day and month are enough: pass what the caller said, and the system assumes the current year.
 - If the caller changes something they already gave, call correct_field with the new value.
 - Read vehicle registration plates, policy numbers and phone numbers back character by character, slowly.
 

@@ -324,7 +324,7 @@ def test_escalation_outputs_never_promise_money(flow, path):
 def test_greeting():
     assert "David" in GREETING and "InsureNow" in GREETING
     low = GREETING.lower()
-    assert "no audio recording is stored" in low
+    assert "audio" not in low and "saved" not in low      # no recording notice in the opening
     assert "injured" in low and "danger" in low
     assert GREETING.rstrip().endswith("?")
     assert len(GREETING.split()) <= 45
@@ -576,9 +576,8 @@ def test_conversation_items_are_recorded_as_content(tele):
     assert "MH12AB1234" not in repr([e.to_dict() for e in sink.events])  # never into events
 
 
-def test_greeting_discloses_text_is_saved_but_no_audio():
+def test_greeting_has_no_recording_notice():
     from insurenow.agent import GREETING
 
     low = GREETING.lower()
-    assert "conversation" in low and ("saved" in low or "stored" in low)
-    assert "no audio recording" in low
+    assert "audio" not in low and "recording" not in low and "saved" not in low
