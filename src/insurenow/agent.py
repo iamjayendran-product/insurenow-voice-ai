@@ -53,7 +53,9 @@ DEEPGRAM_MODEL = "nova-3"
 DEEPGRAM_LANGUAGE = "en-IN"
 
 SUPPORTED_STT = ("deepgram",)
-SUPPORTED_TTS = ("cartesia",)
+SUPPORTED_TTS = ("cartesia", "deepgram")
+# Deepgram Aura-2 voice for David when TTS_PROVIDER=deepgram: "Apollo", a confident male voice. Others: aura-2-orion-en, aura-2-arcas-en, aura-2-zeus-en.
+DEEPGRAM_TTS_MODEL = "aura-2-apollo-en"
 
 GREETING = (
     "Hello, this is David, InsureNow's AI assistant, here for your motor claim. "
@@ -454,7 +456,10 @@ def build_session(settings: Settings, *, vad: Any = _BUILD, turn_detector: Any =
         )
 
     stt = deepgram.STT(model=DEEPGRAM_MODEL, language=DEEPGRAM_LANGUAGE)
-    tts = cartesia.TTS(voice=CARTESIA_VOICE_ID, language="en")
+    if settings.tts_provider == "deepgram":
+        tts = deepgram.TTS(model=settings.deepgram_tts_model)
+    else:
+        tts = cartesia.TTS(voice=CARTESIA_VOICE_ID, language="en")
     llm = anthropic.LLM(model=settings.llm_model, caching="ephemeral")
     if vad is _BUILD:
         vad = load_vad()

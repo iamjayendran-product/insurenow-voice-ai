@@ -611,3 +611,23 @@ def test_vad_silence_timer_is_lowered_and_configurable(monkeypatch):
     monkeypatch.setattr(agent_mod.silero.VAD, "load", lambda **kw: seen.update(kw) or object())
     agent_mod.load_vad(0.3)
     assert seen == {"min_silence_duration": 0.3}
+
+
+def test_deepgram_can_be_the_voice(monkeypatch):
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "dummy")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "dummy")
+    monkeypatch.delenv("CARTESIA_API_KEY", raising=False)   # not needed when Cartesia is not the voice
+    from insurenow.config import load_settings
+
+    base = {"LIVEKIT_URL": "wss://x", "LIVEKIT_API_KEY": "k", "LIVEKIT_API_SECRET": "s"}
+    s = load_settings({**base, "TTS_PROVIDER": "deepgram"})
+    assert s.deepgram_tts_model == "aura-2-apollo-en"
+    assert load_settings({**base, "TTS_PROVIDER": "deepgram", "DEEPGRAM_TTS_MODEL": "aura-2-zeus-en"}
+                         ).deepgram_tts_model == "aura-2-zeus-en"
+
+    async def make():
+        return build_session(s, vad=object(), turn_detector=object())
+
+    session = run(make())
+    assert type(session.tts).__module__.startswith("livekit.plugins.deepgram")
+    assert session.tts.model == "aura-2-apollo-en"
