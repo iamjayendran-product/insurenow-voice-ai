@@ -621,7 +621,7 @@ def test_deepgram_can_be_the_voice(monkeypatch):
 
     base = {"LIVEKIT_URL": "wss://x", "LIVEKIT_API_KEY": "k", "LIVEKIT_API_SECRET": "s"}
     s = load_settings({**base, "TTS_PROVIDER": "deepgram"})
-    assert s.deepgram_tts_model == "aura-2-apollo-en"
+    assert s.deepgram_tts_model == "aura-2-orion-en"
     assert load_settings({**base, "TTS_PROVIDER": "deepgram", "DEEPGRAM_TTS_MODEL": "aura-2-zeus-en"}
                          ).deepgram_tts_model == "aura-2-zeus-en"
 
@@ -630,4 +630,4 @@ def test_deepgram_can_be_the_voice(monkeypatch):
 
     session = run(make())
     assert type(session.tts).__module__.startswith("livekit.plugins.deepgram")
-    assert session.tts.model == "aura-2-apollo-en"
+    assert session.tts.model == "aura-2-orion-en"

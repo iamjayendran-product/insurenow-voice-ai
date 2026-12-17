@@ -54,8 +54,8 @@ DEEPGRAM_LANGUAGE = "en-IN"
 
 SUPPORTED_STT = ("deepgram",)
 SUPPORTED_TTS = ("cartesia", "deepgram")
-# Deepgram Aura-2 voice for David when TTS_PROVIDER=deepgram: "Apollo", a confident male voice. Others: aura-2-orion-en, aura-2-arcas-en, aura-2-zeus-en.
-DEEPGRAM_TTS_MODEL = "aura-2-apollo-en"
+# Deepgram Aura-2 voice for David when TTS_PROVIDER=deepgram: "Orion", a calm, professional male voice. Others: aura-2-apollo-en, aura-2-arcas-en, aura-2-zeus-en.
+DEEPGRAM_TTS_MODEL = "aura-2-orion-en"
 
 GREETING = (
     "Hello, this is David, InsureNow's AI assistant, here for your motor claim. "
